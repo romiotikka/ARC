@@ -1,0 +1,16 @@
+{
+  "description": "ARC competition registry. One entry per competition. league_id is ARC's internal integer; league_key is the source/provider key and the prefix of ARC game_ids (<league_key>_<provider_game_id>). See docs/ADDING_A_LEAGUE.md.",
+  "leagues": [
+    {
+      "league_id": 1,
+      "league_key": "estlatbl",
+      "name": "Estonian-Latvian Basketball League",
+      "country": "Estonia/Latvia",
+      "region": "Northern Europe",
+      "game_source": "fiba_livestats",
+      "collector": "scripts/import/collect_estlatbl_seasons.mjs",
+      "identity_providers": ["basket", "api_sports"],
+      "seasons": [20212022, 20222023, 20232024, 20242025, 20252026]
+    }
+  ]
+}

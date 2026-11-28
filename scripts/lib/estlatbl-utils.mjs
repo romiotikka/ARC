@@ -1,6 +1,6 @@
-import { dirname, join } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promises as fs, readFileSync } from "node:fs";
+import { existsSync, promises as fs, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -98,6 +98,7 @@ export class DeadLetterQueue {
           error_type = excluded.error_type,
           error_message = excluded.error_message,
           context_json = excluded.context_json,
+          status = 'pending',
           updated_at = CURRENT_TIMESTAMP
         `,
       )
@@ -116,6 +117,16 @@ export class DeadLetterQueue {
         0,
         "pending",
       );
+  }
+
+  markResolved(mapping, note) {
+    this.database.prepare(`
+      UPDATE failed_imports
+      SET status = 'resolved',
+          notes = COALESCE(notes || char(10), '') || ?,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE game_id = ? AND match_id = ? AND status <> 'resolved'
+    `).run(note, mapping.game_id, mapping.match_id);
   }
 
   getPendingFailures(limit = 10) {
@@ -149,61 +160,84 @@ export class DeadLetterQueue {
   }
 }
 
+export const ARC_SCHEMA_VERSION = 2;
+
 /**
- * Utility to initialize database with migrations
+ * Open an ARC database and apply database/schema.sql (idempotent).
+ * schema.sql is the only schema definition. A database created before schema
+ * version 2 is refused: rebuild it with scripts/import/rebuild_arc.mjs.
  */
 export function initializeDatabase(databasePath) {
   const database = new DatabaseSync(databasePath);
   database.exec("PRAGMA foreign_keys = ON;");
-
   try {
-    // Apply the repository schema so a fresh database gets every ARC table,
-    // not just the Dead Letter Queue table created below.
+    const tableCount = Number(database.prepare(
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+    ).get().n);
+    if (tableCount > 0) {
+      const hasVersion = database.prepare(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='arc_schema_version'",
+      ).get();
+      const version = hasVersion
+        ? Number(database.prepare("SELECT version FROM arc_schema_version WHERE singleton=1").get()?.version ?? 0)
+        : 0;
+      if (version < ARC_SCHEMA_VERSION) {
+        throw new Error(
+          `Database ${databasePath} has ARC schema version ${version}, expected ${ARC_SCHEMA_VERSION}. `
+          + "Rebuild it: node scripts/import/rebuild_arc.mjs",
+        );
+      }
+    }
     database.exec(readFileSync(schemaPath, "utf8"));
-
-    // Create Dead Letter Queue table if it doesn't exist
-    database.exec(`
-      CREATE TABLE IF NOT EXISTS failed_imports (
-          failed_import_id INTEGER PRIMARY KEY AUTOINCREMENT,
-          game_id TEXT NOT NULL,
-          league_id INTEGER NOT NULL,
-          season_id INTEGER NOT NULL,
-          provider TEXT NOT NULL DEFAULT 'unknown',
-          match_id TEXT NOT NULL,
-          provider_game_id TEXT,
-          entity_type TEXT,
-          entity_key TEXT,
-          error_type TEXT NOT NULL,
-          error_message TEXT NOT NULL,
-          context_json TEXT,
-          failed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          last_error_at TEXT,
-          retry_count INTEGER NOT NULL DEFAULT 0,
-          status TEXT NOT NULL DEFAULT 'pending',
-          notes TEXT,
-          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          FOREIGN KEY (game_id) REFERENCES games(game_id),
-          FOREIGN KEY (league_id) REFERENCES leagues(league_id),
-          FOREIGN KEY (season_id) REFERENCES seasons(season_id),
-          UNIQUE (game_id, match_id)
-      );
-      
-      CREATE INDEX IF NOT EXISTS idx_failed_imports_status
-          ON failed_imports (status);
-      
-      CREATE INDEX IF NOT EXISTS idx_failed_imports_failed_at
-          ON failed_imports (failed_at);
-      
-      CREATE INDEX IF NOT EXISTS idx_failed_imports_retry_count
-          ON failed_imports (retry_count);
-    `);
-    
     return database;
   } catch (error) {
-    console.error(`Failed to initialize database: ${error.message}`);
+    database.close();
     throw error;
   }
+}
+
+const OVERRIDE_COLUMNS = [
+  "override_id", "provider", "league_id", "season_id", "team_code", "source_name_key",
+  "jersey_number", "decision", "target_league_id", "target_season_id", "target_team_code",
+  "target_name_key", "target_jersey_number", "note", "created_at",
+];
+
+/** The overrides file that belongs to a database (data/arc2.db -> data/identity_overrides.json). */
+export function identityOverridesPath(databasePath) {
+  return process.env.ARC_IDENTITY_OVERRIDES ?? join(dirname(resolvePath(databasePath)), "identity_overrides.json");
+}
+
+/**
+ * Load scoped human identity decisions from the overrides file into the
+ * identity_overrides table. The JSON file is the source of truth: it survives
+ * rebuilds and is reviewed in git. Returns the number of overrides loaded.
+ */
+export function syncIdentityOverrides(database, databasePath) {
+  const path = identityOverridesPath(databasePath);
+  let rows = [];
+  if (existsSync(path)) {
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    rows = Array.isArray(parsed?.overrides) ? parsed.overrides : [];
+  }
+  const current = database.prepare(`SELECT ${OVERRIDE_COLUMNS.join(",")} FROM identity_overrides ORDER BY override_id`).all();
+  const normalize = (row) => JSON.stringify(OVERRIDE_COLUMNS.map((column) => row[column] ?? null));
+  const wanted = [...rows].sort((a, b) => String(a.override_id).localeCompare(String(b.override_id)));
+  if (current.length === wanted.length && current.every((row, index) => normalize(row) === normalize(wanted[index]))) {
+    return rows.length;
+  }
+  database.exec("BEGIN");
+  try {
+    database.exec("DELETE FROM identity_overrides");
+    const insert = database.prepare(
+      `INSERT INTO identity_overrides (${OVERRIDE_COLUMNS.join(",")}) VALUES (${OVERRIDE_COLUMNS.map(() => "?").join(",")})`,
+    );
+    for (const row of rows) insert.run(...OVERRIDE_COLUMNS.map((column) => row[column] ?? null));
+    database.exec("COMMIT");
+  } catch (error) {
+    database.exec("ROLLBACK");
+    throw new Error(`Invalid identity overrides file ${path}: ${error.message}`);
+  }
+  return rows.length;
 }
 
 /**

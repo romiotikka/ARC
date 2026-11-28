@@ -28,6 +28,13 @@ _MATCH        = 0.75
 _MIN_SEP      = 0.15
 _REVIEW_FLOOR = 0.50
 
+# Provider namespace for LiveStats headshot asset keys (player_external_ids).
+_PHOTO_PROVIDER = "livestats_photo"
+
+# Provider review outcomes that only mean "could not confirm"; confirmed local
+# evidence may still resolve the occurrence. Contradictions are never soft.
+_SOFT_PROVIDER_REASONS = frozenset({"provider_unconfirmed", "provider_ambiguous"})
+
 # Generational suffixes are identity context, never surname tokens.
 _NAME_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv", "v"})
 
@@ -97,16 +104,19 @@ class IdentityResolver:
     def resolve(self, context: IdentityContext) -> ResolverResult:
         """Resolve one parser-supplied player occurrence to a persistent ARC player_id.
 
-          Resolution order:
+        Evidence order (identity_spec.md §4; names only discover candidates):
 
-          A. Names are used to find plausible ARC/provider candidates.
-          B. A match requires independent identity evidence: a confirmed source
-              ID, a mapped provider player ID, or a matching roster jersey.
-          C. Ambiguous or conflicting evidence is sent to manual review.
-          D. Create a new player only when no plausible existing identity exists.
+        1. A confirmed source external ID (LiveStats playerId when supplied).
+        2. A LiveStats headshot key already linked to an ARC player, when the
+           names agree. A photo never causes a review: different people never
+           share a key in practice, but placeholders must not block imports.
+        3. Local ARC candidates confirmed by same team/season jersey history.
+        4. Local cross-season rule: the full source name matches exactly one
+           ARC player and one corroborating signal exists (same ARC team in
+           another season, or the same jersey in an earlier appearance).
+        5. Provider rosters (Basket.ee, API-Sports) with ID/jersey evidence.
+        6. Otherwise review when plausible candidates exist, or create.
         """
-        # A source-player ID that has already been confirmed is stronger than a
-        # name form.  LiveStats importers use this path for stable feed IDs.
         if context.external_player_id:
             existing_id = self._find_by_external_id(
                 context.provider, context.external_player_id
@@ -118,9 +128,11 @@ class IdentityResolver:
                         f"Source external ID {context.provider!r}/"
                         f"{context.external_player_id!r} maps to {existing_id!r}, "
                         f"but its name or same-team/season jersey evidence conflicts "
-                        f"with {context.raw_name!r}."
+                        f"with {context.raw_name!r}.",
+                        reason_code="external_id_conflict",
                     )
                 self._maybe_add_alias(existing_id, context.raw_name, context.provider)
+                self._store_context_external_id(existing_id, context)
                 return ResolverResult(
                     status=ResolverStatus.MATCH,
                     player_id=existing_id,
@@ -128,55 +140,50 @@ class IdentityResolver:
                     provider=context.provider,
                 )
 
-        # Path A: existing ARC name/alias matching.
-        candidates = self._search_candidates(context.raw_name, context)
+        photo_match = self._photo_confirmed_identity(context)
+        if photo_match is not None:
+            self._maybe_add_alias(photo_match, context.raw_name, context.provider)
+            self._store_context_external_id(photo_match, context)
+            return ResolverResult(
+                status=ResolverStatus.MATCH,
+                player_id=photo_match,
+                confidence=0.97,
+                provider=_PHOTO_PROVIDER,
+            )
+
+        candidates = [
+            candidate
+            for candidate in self._search_candidates(context.raw_name, context)
+            if not self._is_different_person_by_full_name(candidate, context)
+        ]
         local_result: ResolverResult | None = None
+        local_review_error: ManualReviewRequired | None = None
 
-        if candidates:
+        if context.ambiguous_source_name_group and not context.external_player_id:
+            # Two roster entries share the display name and the feed does not
+            # separate them by full name or ID: only provider evidence can.
+            local_review_error = ManualReviewRequired(
+                f"Duplicate LiveStats name {context.raw_name!r} requires independent roster or player-ID evidence.",
+                details={"candidate_players": _local_candidate_details(candidates)},
+                reason_code="duplicate_source_name",
+            )
+        elif candidates:
             local_result = self._evaluate_candidates(candidates, context)
-            if context.ambiguous_source_name_group:
-                local_result = None
-                local_review_error = ManualReviewRequired(
-                    f"Duplicate LiveStats name {context.raw_name!r} requires independent roster or player-ID evidence.",
-                    details={"candidate_players": _local_candidate_details(candidates)},
-                )
-            else:
-                local_review_error = None
-
-            # A strong name score is discovery evidence, not identity proof.
-            # Reuse a local ARC identity only when its same-team/season history
-            # independently confirms the incoming jersey number.
             if local_result is not None and not self._has_local_jersey_match(
                 local_result.player_id, context
             ):
                 local_result = None
-
-            if local_result is None and local_review_error is None:
-                top_score = candidates[0]["_score"]
-                if top_score >= _REVIEW_FLOOR:
-                    local_review_error = ManualReviewRequired(
-                        f"Ambiguous identity for {context.raw_name!r}: "
-                        f"best score {top_score:.2f} is below the auto-match threshold "
-                        "and above the creation floor. Manual review required."
-                    )
-                else:
-                    local_review_error = None
-            elif local_result is not None:
-                local_review_error = None
-        else:
-            local_review_error = None
-
-        if context.ambiguous_source_name_group and not context.external_player_id:
-            local_result = None
-            if local_review_error is None:
+            if local_result is None:
+                local_result = self._cross_season_local_match(candidates, context)
+            if local_result is None and candidates[0]["_score"] >= _REVIEW_FLOOR:
                 local_review_error = ManualReviewRequired(
-                    f"Duplicate LiveStats name {context.raw_name!r} requires independent roster or player-ID evidence.",
+                    f"Name search found ARC candidate(s) for {context.raw_name!r} "
+                    f"(best score {candidates[0]['_score']:.2f}), but no team/season jersey, "
+                    "cross-season or provider evidence confirms one. Manual review required.",
                     details={"candidate_players": _local_candidate_details(candidates)},
+                    reason_code="name_candidate_unconfirmed",
                 )
 
-        # Provider rosters are consulted before falling back to local name
-        # candidates. A name match alone must never override provider ID/jersey
-        # evidence.
         provider_review_error: ManualReviewRequired | None = None
         if self._providers:
             try:
@@ -185,26 +192,35 @@ class IdentityResolver:
                 provider_review_error = exc
             else:
                 if result is not None:
+                    if local_result is not None and result.player_id != local_result.player_id:
+                        raise ManualReviewRequired(
+                            f"Provider evidence identifies {context.raw_name!r} as ARC player "
+                            f"{result.player_id!r}, but local ARC evidence identifies "
+                            f"{local_result.player_id!r}.",
+                            details={"candidate_players": _local_candidate_details(candidates)},
+                            reason_code="provider_local_conflict",
+                        )
                     self._store_context_external_id(result.player_id, context)
                     return result
 
         if provider_review_error is not None:
-            raise provider_review_error
-        if (
-            local_result is not None
-            and self._has_local_jersey_match(local_result.player_id, context)
-        ):
+            # A provider that merely could not confirm anyone does not outweigh
+            # confirmed local evidence; a provider contradiction always does.
+            if local_result is None or provider_review_error.reason_code not in _SOFT_PROVIDER_REASONS:
+                raise provider_review_error
+
+        if local_result is not None:
+            self._maybe_add_alias(local_result.player_id, context.raw_name, context.provider)
             self._store_context_external_id(local_result.player_id, context)
             return local_result
         if local_review_error is not None:
             raise local_review_error
         if candidates:
-            # Existing name candidates without matching jersey/ID evidence are
-            # not safe to merge with, but also must not be duplicated silently.
             raise ManualReviewRequired(
                 f"Name search found an existing ARC identity for {context.raw_name!r}, "
                 "but no independent player-ID or jersey evidence confirms it.",
                 details={"candidate_players": _local_candidate_details(candidates)},
+                reason_code="name_candidate_unconfirmed",
             )
 
         # No plausible identity was found in ARC or any configured provider.
@@ -215,6 +231,109 @@ class IdentityResolver:
             player_id=player_id,
             confidence=0.0,
         )
+
+    def create_player_for_context(self, context: IdentityContext) -> int:
+        """Create a new ARC player for a human-confirmed 'new player' decision."""
+        player_id = self._create_player(context)
+        self._store_context_external_id(player_id, context)
+        return player_id
+
+    # ── Extra evidence paths ──────────────────────────────────────────────────
+
+    def _photo_confirmed_identity(self, context: IdentityContext) -> int | str | None:
+        if not context.photo_key:
+            return None
+        mapped = self._find_by_external_id(_PHOTO_PROVIDER, context.photo_key)
+        if mapped is None:
+            return None
+        if self._score_existing_player(mapped, context.raw_name, context) < _MATCH:
+            _LOGGER.info(
+                "Ignoring photo key %s for %r: linked ARC player %s has a different name",
+                context.photo_key, context.raw_name, mapped,
+            )
+            return None
+        if self._has_local_jersey_conflict(mapped, context):
+            return None
+        return mapped
+
+    def _is_different_person_by_full_name(
+        self, candidate: dict, context: IdentityContext
+    ) -> bool:
+        """Full first names that explicitly conflict are not a plausible match.
+
+        "Kardo Kilk" vs ARC "Karmo Kilk" scores 0.50 (same surname, different
+        full given name). Such a candidate must neither be merged nor block
+        creating the new person. Exception: the candidate already wore this
+        jersey for this team and season, which points to a spelling variant.
+        """
+        full_names = _full_source_names(context)
+        if not full_names:
+            return False
+        if max(_score_name(name, candidate) for name in full_names) > _REVIEW_FLOOR:
+            return False
+        return not self._has_local_jersey_match(candidate["player_id"], context)
+
+    def _cross_season_local_match(
+        self, candidates: list[dict], context: IdentityContext
+    ) -> ResolverResult | None:
+        """Full source name + one corroborating signal (decision 2026-11-29).
+
+        Requires a full first+last source name (never initials), exactly one
+        ARC candidate whose canonical name or full alias equals it, no other
+        candidate with a plausible full-name score, no jersey contradiction in
+        this team/season, and one signal: the same ARC team in another season
+        of this league, or the same jersey in any earlier ARC appearance.
+        """
+        full_names = _full_source_names(context)
+        if not full_names:
+            return None
+        exact: list[dict] = []
+        plausible_other = False
+        for candidate in candidates:
+            scores = [_score_name(name, candidate) for name in full_names]
+            if min(scores) >= 0.95:
+                exact.append(candidate)
+            elif max(scores) >= _MATCH:
+                plausible_other = True
+        if len(exact) != 1 or plausible_other:
+            return None
+        player = exact[0]
+        player_id = player["player_id"]
+        if self._has_local_jersey_conflict(player_id, context):
+            return None
+        if not self._has_cross_season_signal(player_id, context):
+            return None
+        return ResolverResult(
+            status=ResolverStatus.MATCH,
+            player_id=player_id,
+            confidence=0.92,
+        )
+
+    def _has_cross_season_signal(self, player_id: int | str, context: IdentityContext) -> bool:
+        try:
+            row = self._db.execute(
+                """
+                SELECT
+                    MAX(CASE WHEN pg.team_id = :team_id AND g.league_id = :league_id
+                              AND g.season_id <> :season_id THEN 1 ELSE 0 END) AS same_team,
+                    MAX(CASE WHEN :jersey IS NOT NULL
+                              AND TRIM(CAST(pg.shirt_number AS TEXT)) = TRIM(:jersey)
+                              THEN 1 ELSE 0 END) AS same_jersey
+                FROM player_games pg
+                JOIN games g ON g.game_id = pg.game_id
+                WHERE pg.player_id = :player_id
+                """,
+                {
+                    "player_id": player_id,
+                    "team_id": context.team_id,
+                    "league_id": context.league_id,
+                    "season_id": context.season_id,
+                    "jersey": str(context.jersey_number) if context.jersey_number else None,
+                },
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return False
+        return bool(row and (row["same_team"] or row["same_jersey"]))
 
     def resolve_by_external_id(
         self, provider: str, external_player_id: str
@@ -241,7 +360,8 @@ class IdentityResolver:
             if existing_id != player_id:
                 raise ManualReviewRequired(
                     f"External ID {provider!r}/{external_player_id!r} is already "
-                    f"mapped to ARC player {existing_id!r}, not {player_id!r}."
+                    f"mapped to ARC player {existing_id!r}, not {player_id!r}.",
+                    reason_code="external_id_conflict",
                 )
             return
         with self._db:
@@ -318,7 +438,8 @@ class IdentityResolver:
                 if int(existing_external[0]) != int(entity_id):
                     raise ManualReviewRequired(
                         f"External {entity_label} ID {provider!r}/{external_id!r} "
-                        f"is already mapped to another ARC {entity_label}."
+                        f"is already mapped to another ARC {entity_label}.",
+                        reason_code="external_id_conflict",
                     )
                 return
 
@@ -331,7 +452,8 @@ class IdentityResolver:
                 if str(existing_entity[0]) != external_id:
                     raise ManualReviewRequired(
                         f"ARC {entity_label} {entity_id} already has a different "
-                        f"{provider!r} external ID."
+                        f"{provider!r} external ID.",
+                        reason_code="external_id_conflict",
                     )
                 return
 
@@ -716,9 +838,8 @@ class IdentityResolver:
         if len(candidates) > 1 and separation < _MIN_SEP:
             return None
 
-        if best_score >= _STRONG_MATCH:
-            self._maybe_add_alias(best["player_id"], context.raw_name, context.provider)
-
+        # Alias learning happens in resolve() only after independent evidence
+        # confirmed this candidate; a provisional name match must not write.
         return ResolverResult(
             status=ResolverStatus.MATCH,
             player_id=best["player_id"],
@@ -783,6 +904,7 @@ class IdentityResolver:
                             details={
                                 "candidate_information": self._provider_candidate_details(scored)
                             },
+                            reason_code="provider_ambiguous",
                         )
                 continue
 
@@ -794,6 +916,7 @@ class IdentityResolver:
                             basket_candidates + scored
                         )
                     },
+                    reason_code="provider_conflict",
                 )
             if basket_candidates:
                 # API-Sports is a fallback: use it only after Basket has no
@@ -856,7 +979,8 @@ class IdentityResolver:
                 confirmed_ids[arc_id] = (candidate, score)
         if len(confirmed_ids) > 1:
             raise ManualReviewRequired(
-                f"Multiple confirmed provider IDs have strong name evidence for {context.raw_name!r}."
+                f"Multiple confirmed provider IDs have strong name evidence for {context.raw_name!r}.",
+                reason_code="provider_conflict",
             )
         if confirmed_ids:
             arc_id, (candidate, _) = next(iter(confirmed_ids.items()))
@@ -880,6 +1004,7 @@ class IdentityResolver:
             raise ManualReviewRequired(
                 f"Multiple provider roster candidates have strong evidence for {context.raw_name!r}.",
                 details={"candidate_information": self._provider_candidate_details(confident)},
+                reason_code="provider_ambiguous",
             )
 
         if confident:
@@ -889,7 +1014,8 @@ class IdentityResolver:
                     raise ManualReviewRequired(
                         f"Provider ID {best_candidate.provider!r}/"
                         f"{best_candidate.external_player_id!r} maps to {arc_id!r}, "
-                        f"but its ARC name evidence conflicts with {context.raw_name!r}."
+                        f"but its ARC name evidence conflicts with {context.raw_name!r}.",
+                        reason_code="external_id_conflict",
                     )
                 self._maybe_add_alias(arc_id, context.raw_name, context.provider)
                 self.update_player_metadata(arc_id, best_candidate)
@@ -919,6 +1045,7 @@ class IdentityResolver:
         raise ManualReviewRequired(
             reason,
             details={"candidate_information": self._provider_candidate_details(scored)},
+            reason_code="provider_ambiguous" if len(scored) > 1 else "provider_unconfirmed",
         )
 
     def _has_confident_provider_candidate(
@@ -1094,6 +1221,7 @@ class IdentityResolver:
                             [(named_candidate, name_score, mapped_arc_id)]
                         )
                     },
+                    reason_code="provider_jersey_conflict",
                 )
 
             # Initial-only name evidence is not strong enough to turn a roster
@@ -1118,6 +1246,7 @@ class IdentityResolver:
                             [(named_candidate, name_score, mapped_arc_id)]
                         )
                     },
+                    reason_code="provider_jersey_conflict",
                 )
 
             # A name search can legitimately return multiple people with the
@@ -1150,6 +1279,7 @@ class IdentityResolver:
                         ]
                     )
                 },
+                reason_code="provider_jersey_conflict",
             )
 
     def _provider_candidate_details(
@@ -1329,6 +1459,7 @@ class IdentityResolver:
             raise ManualReviewRequired(
                 f"Provider confirms {candidate.canonical_name!r}, but multiple ARC identities have strong name evidence and cannot be separated safely.",
                 details={"candidate_players": _local_candidate_details(strong_local)},
+                reason_code="local_ambiguous",
             )
         if strong_local:
             player_id = strong_local[0]["player_id"]
@@ -1346,6 +1477,7 @@ class IdentityResolver:
                     f"identity {top['canonical_name']!r} (score {top['_score']:.2f}). "
                     "Manual review required to prevent duplicate creation.",
                     details={"candidate_players": _local_candidate_details(supported_local)},
+                    reason_code="provider_local_unlinked",
                 )
 
         if player_id:
@@ -1514,11 +1646,25 @@ class IdentityResolver:
     def _store_context_external_id(
         self, player_id: int | None, context: IdentityContext
     ) -> None:
-        """Persist a confirmed source identifier after a successful resolution."""
+        """Persist confirmed source identifiers after a successful resolution."""
         if player_id and context.external_player_id:
             self.store_external_id(
                 player_id, context.provider, context.external_player_id
             )
+        if player_id and context.photo_key:
+            existing = self._find_by_external_id(_PHOTO_PROVIDER, context.photo_key)
+            if existing is None:
+                with self._db:
+                    self._db.execute(
+                        "INSERT INTO player_external_ids (player_id, provider, external_player_id) VALUES (?, ?, ?)",
+                        (player_id, _PHOTO_PROVIDER, context.photo_key),
+                    )
+            elif existing != player_id:
+                # Shared or placeholder image: keep the first owner, never merge.
+                _LOGGER.info(
+                    "Photo key %s already linked to ARC player %s; not linking %s",
+                    context.photo_key, existing, player_id,
+                )
 
     def _maybe_add_alias(
         self, player_id: int, raw_name: str, source: str
@@ -1849,7 +1995,10 @@ def _score_name(raw_name: str, player: dict) -> float:
 
     for alias in player["aliases"]:
         if raw_norm and raw_tokens == _normalize_token_list(alias):
-            return 0.95
+            # An abbreviated alias such as "K. Kilk" is an observed display
+            # form shared by many people, not identity evidence: it is worth
+            # no more than an initial + surname match.
+            return 0.80 if _alias_is_abbreviated(alias) else 0.95
 
     incoming_profiles = _name_profiles(raw_name)
     if not incoming_profiles:
@@ -1901,6 +2050,13 @@ def _score_name(raw_name: str, player: dict) -> float:
                 best = score
 
     return best
+
+
+def _alias_is_abbreviated(alias: str) -> bool:
+    tokens = [token for token in re.split(r"[\s,]+", alias.strip()) if token]
+    if len(tokens) < 2:
+        return True
+    return any(len(token.strip(".-")) <= 1 or token.endswith(".") for token in tokens)
 
 
 def _full_source_names(context: IdentityContext) -> tuple[str, ...]:

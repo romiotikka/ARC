@@ -1,6 +1,6 @@
 # ARC Identity System Specification (Identity v2)
 
-Version: 1.1
+Version: 1.2 (2026-11-29: resolution policy §16, scoped overrides §14)
 Status: Approved Architecture
 Author: ARC Project
 
@@ -512,17 +512,22 @@ Resolver may expand player position over time.
 
 # 14. Manual Review
 
-Manual Review should be used whenever confidence is insufficient.
+Manual Review is used only when evidence is missing or contradictory
+(common names without independent evidence, conflicting provider data,
+transfers no signal confirms). It is expected to be rare.
 
-Examples:
+A human decision is an **identity override** scoped to one player-team-season:
+`(provider, league_id, season_id, team_code, source_name_key[, jersey])`.
 
-Common names
+- `same_as`: the scope is the same person as the ARC player who holds a target
+  scope (described the same way, never by ARC player_id);
+- `new_player`: the scope is its own person.
 
-Missing metadata
-
-Conflicting provider information
-
-Uncertain transfers
+Overrides are stored in `data/identity_overrides.json` (canonical, in git) and
+loaded into `identity_overrides`. They survive a full rebuild. An override
+never applies to another team or season, and it never bypasses the
+one-person-per-game rule. Tools must not edit players, aliases or provider IDs
+directly. The importer applies overrides through the resolver bridge.
 
 Manual Review is preferred over incorrect automatic identity assignment.
 
@@ -552,6 +557,49 @@ Creating an unnecessary new player is preferable to incorrectly merging two diff
 Incorrect merges permanently damage identity integrity.
 
 False positives are therefore considered more serious than false negatives.
+
+# 16. Resolution policy (decision 2026-11-29)
+
+Evidence, strongest first:
+
+1. Identity override for the occurrence scope (§14).
+2. A source/provider player ID already linked to an ARC player (name must
+   agree, no same-team/season jersey contradiction).
+3. A LiveStats headshot key (`player_external_ids.provider = 'livestats_photo'`,
+   the 32-hex asset hash in `photoT`/`photoS`) already linked, when the names
+   agree. A photo is positive evidence only: a different or missing photo
+   proves nothing. A photo linked to a differently named player is ignored,
+   never merged or reviewed.
+4. Same ARC team + season + jersey in promoted history.
+5. **Cross-season rule:** the occurrence has a full first + last source name
+   (not initials). Exactly one ARC candidate's canonical name, or a full alias,
+   equals it. No other candidate has a plausible full-name score. There is no
+   jersey contradiction in this team/season. And there is one signal: the same
+   ARC team in another season of this league, or the same jersey in any
+   earlier appearance.
+6. Provider roster evidence (Basket.ee first for EstLatBL, then API-Sports): a
+   unique jersey match or a mapped provider ID. A provider that merely cannot
+   confirm does not override confirmed local evidence. A provider that
+   contradicts it sends the occurrence to review.
+
+Name rules:
+
+- Clearly different full given names with the same surname (score 0.50, e.g.
+  "Kardo Kilk" / "Karmo Kilk") are different people. They neither match nor
+  block creating the new person. The exception is when the candidate already
+  wore this jersey for this team and season, which suggests a spelling
+  variant and goes to review.
+- An abbreviated alias ("K. Kilk") scores at most like an initial match
+  (0.80). It is a search aid, not evidence.
+- Aliases are learned only after a candidate was confirmed by evidence.
+
+Game invariant: one ARC player at most once per game (both rosters). If two
+occurrences resolve to the same player, both go to review (`duplicate_in_game`).
+This is enforced in the bridge and by a unique index on
+`player_games(game_id, player_id)`.
+
+Every review carries a machine-readable `reason_code`. Tools must use it and
+never parse messages.
 
 ## Generational suffixes
 

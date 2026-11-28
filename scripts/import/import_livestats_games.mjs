@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { DeadLetterQueue, initializeDatabase } from "../lib/estlatbl-utils.mjs";
+import { DeadLetterQueue, initializeDatabase, syncIdentityOverrides } from "../lib/estlatbl-utils.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = join(__dirname, "..", "..");
@@ -20,6 +20,7 @@ function parseArgs(argv) {
     recaptureSource: false,
     reprocessIdentities: false,
     reprocessAll: false,
+    retryReviews: false,
     retryCandidate: null,
   };
 
@@ -43,6 +44,9 @@ function parseArgs(argv) {
       args.reprocessIdentities = true;
     } else if (arg === "--reprocess-all") {
       args.reprocessAll = true;
+      args.limit = null;
+    } else if (arg === "--retry-reviews") {
+      args.retryReviews = true;
       args.limit = null;
     } else if (arg === "--retry-candidate") {
       args.retryCandidate = argv[index + 1];
@@ -89,6 +93,7 @@ function ensurePhase2Columns(database) {
       primary_identity_decision_id: "INTEGER REFERENCES identity_decisions(identity_decision_id)",
       secondary_identity_decision_id: "INTEGER REFERENCES identity_decisions(identity_decision_id)",
       coordinate_system: "TEXT",
+      period_type: "TEXT",
     },
   };
   for (const [table, columns] of Object.entries(additions)) {
@@ -187,6 +192,17 @@ function normalizePlayerKey(value) {
 
 let playerGamesColumnsCache = null;
 
+// Genius Sports headshot asset hash (32 hex) from LiveStats photo URLs. A
+// shared hash is strong corroborating evidence of the same person; a
+// different hash is no evidence at all (photos change between seasons).
+function photoKey(player) {
+  for (const value of [player?.photoT, player?.photoS]) {
+    const match = /\/([0-9a-f]{32})[TS]\d*\.(?:jpe?g|png)/i.exec(String(value ?? ""));
+    if (match) return match[1].toLowerCase();
+  }
+  return null;
+}
+
 function occurrenceKey(
   teamNumber,
   playerName,
@@ -237,6 +253,7 @@ function resolveLiveStatsPlayerOccurrences(mapping, data, teamIdsByLiveStatsNumb
         first_name: normalizeText(details.firstName),
         last_name: normalizeText(details.lastName),
         ambiguous_source_name_group: details.ambiguousSourceNameGroup === true,
+        photo_key: details.photoKey ?? null,
       });
     }
     return key;
@@ -280,6 +297,7 @@ function resolveLiveStatsPlayerOccurrences(mapping, data, teamIdsByLiveStatsNumb
         firstName: player.internationalFirstName ?? player.firstName,
         lastName: player.internationalFamilyName ?? player.familyName,
         ambiguousSourceNameGroup: ambiguousRosterPlayers.has(player),
+        photoKey: photoKey(player),
       });
       if (key) {
         rosterOccurrenceKeys.set(player, key);
@@ -350,7 +368,7 @@ function resolveLiveStatsPlayerOccurrences(mapping, data, teamIdsByLiveStatsNumb
     if (!team) throw new Error(`Missing ARC team ${teamId} while staging identity resolution`);
     return team;
   });
-  const process = spawnSync(identityPython, [identityBridgePath, "--database", databasePath], {
+  const bridge = spawnSync(identityPython, [identityBridgePath, "--database", databasePath], {
     input: JSON.stringify({ occurrences: [...occurrences.values()], additional_teams: additionalTeams }),
     encoding: "utf8",
     env: {
@@ -360,18 +378,18 @@ function resolveLiveStatsPlayerOccurrences(mapping, data, teamIdsByLiveStatsNumb
     },
     windowsHide: true,
   });
-  if (process.error) {
-    throw new Error(`IdentityResolver bridge could not start (${identityPython}): ${process.error.message}`);
+  if (bridge.error) {
+    throw new Error(`IdentityResolver bridge could not start (${identityPython}): ${bridge.error.message}`);
   }
-  if (process.status !== 0) {
-    throw new Error(`IdentityResolver bridge failed: ${process.stderr.trim() || process.stdout.trim()}`);
+  if (bridge.status !== 0) {
+    throw new Error(`IdentityResolver bridge failed: ${bridge.stderr.trim() || bridge.stdout.trim()}`);
   }
-if (process.stderr?.trim()) {
-  console.error(process.stderr.trim());
-}
+  if (bridge.stderr?.trim() && process.env.ARC_IDENTITY_LOG_LEVEL?.toUpperCase() === "DEBUG") {
+    console.error(bridge.stderr.trim());
+  }
   let output;
   try {
-    output = JSON.parse(process.stdout);
+    output = JSON.parse(bridge.stdout);
   } catch (error) {
     throw new Error(`IdentityResolver bridge returned invalid JSON: ${error.message}`);
   }
@@ -417,11 +435,7 @@ if (process.stderr?.trim()) {
     reviews: output.reviews ?? [],
     playerIdForRoster(teamNumber, player) {
       const occurrence = rosterOccurrenceKeys.get(player);
-      if (occurrence) return playerIdForKey(occurrence);
-      const name = player.name ?? player.scoreboardName;
-      return playerIdForKey(
-        occurrenceKey(teamNumber, name, player.playerId, player.shirtNumber),
-      );
+      return occurrence ? playerIdForKey(occurrence) : null;
     },
     rosterOccurrence(teamNumber, player) {
       const key = rosterOccurrenceKeys.get(player) ?? occurrenceKey(
@@ -456,25 +470,11 @@ if (process.stderr?.trim()) {
   };
 }
 
-function parseIdentityReview(stderr) {
-  const marker = "ARC_IDENTITY_REVIEW ";
-  const line = stderr
-    .split(/\r?\n/)
-    .find((entry) => entry.startsWith(marker));
-  if (!line) return null;
-
-  try {
-    return JSON.parse(line.slice(marker.length));
-  } catch {
-    return null;
-  }
-}
-
 const identityChangeTables = {
   players: ["player_id"],
   player_aliases: ["alias_id"],
   player_external_ids: ["player_id", "provider", "external_player_id"],
-  team_external_ids: ["team_id", "provider"],
+  team_external_ids: ["team_id", "provider", "external_team_id"],
   season_external_ids: ["season_id", "provider"],
   league_external_ids: ["league_id", "provider"],
 };
@@ -503,7 +503,7 @@ function applyIdentityChanges(database, changes) {
 }
 
 function identityStateSha256(database) {
-  const tables = ["players", "player_aliases", "player_external_ids", "manual_identity_resolutions", "team_external_ids", "season_external_ids", "league_external_ids"];
+  const tables = ["players", "player_aliases", "player_external_ids", "identity_overrides", "team_external_ids", "season_external_ids", "league_external_ids"];
   const state = {};
   for (const table of tables) {
     state[table] = database.prepare(`SELECT * FROM "${table}"`).all()
@@ -829,6 +829,7 @@ function importEvents(database, gameId, data, teamIdsByLiveStatsNumber, playerRe
       game_id,
       action_number,
       period,
+      period_type,
       clock,
       team_id,
       player_id,
@@ -852,9 +853,10 @@ function importEvents(database, gameId, data, teamIdsByLiveStatsNumber, playerRe
       primary_identity_decision_id,
       secondary_identity_decision_id
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (game_id, action_number) DO UPDATE SET
       period = excluded.period,
+      period_type = excluded.period_type,
       clock = excluded.clock,
       team_id = excluded.team_id,
       player_id = excluded.player_id,
@@ -912,6 +914,9 @@ function importEvents(database, gameId, data, teamIdsByLiveStatsNumber, playerRe
       actionNumber: toInteger(action.actionNumber) ?? index + 1,
       sourceActionNumber: toInteger(action.actionNumber),
       period: toInteger(action.period),
+      // logicalPeriodNumber() needs the source periodType: LiveStats restarts
+      // the period counter at 1 in overtime.
+      periodType: normalizeText(action.periodType)?.toUpperCase() ?? null,
       clock: normalizeClock(action.clock),
       clockOrderValue: clockOrderValue(action.clock),
       teamId,
@@ -993,6 +998,7 @@ function importEvents(database, gameId, data, teamIdsByLiveStatsNumber, playerRe
       event.gameId,
       event.actionNumber,
       event.period,
+      event.periodType,
       event.clock,
       event.teamId,
       event.playerId,
@@ -1060,45 +1066,56 @@ function providerTeamId(team) {
   return normalizeText(team.teamId ?? team.code);
 }
 
+function scopedTeamCode(mapping, team) {
+  const code = providerTeamId(team);
+  return code ? `${mapping.league_id}:${code}` : null;
+}
+
+// Chronological order matters for identity: earlier seasons create the
+// identities and the jersey/team history that later seasons are matched against.
+const CHRONOLOGICAL_ORDER = "ORDER BY s.season_id, COALESCE(g.game_date, ''), s.provider_game_id";
+
 function selectMappings(database, args) {
   if (args.matchId) {
-    return database
-      .prepare(
-        `
-        SELECT *
-        FROM source_livestats_games
-        WHERE match_id = ?
-        `,
-      )
-      .all(args.matchId);
+    return database.prepare(`
+      SELECT s.* FROM source_livestats_games s
+      LEFT JOIN games g ON g.game_id = s.game_id
+      WHERE s.match_id = ?
+    `).all(args.matchId);
   }
 
   if (args.reprocessAll) {
-    const query = `
-      SELECT s.*
-      FROM source_livestats_games s
+    return database.prepare(`
+      SELECT s.* FROM source_livestats_games s
       LEFT JOIN games g ON g.game_id = s.game_id
       WHERE COALESCE(g.status, '') NOT IN ('scheduled', 'not_played')
-      ORDER BY s.provider_game_id
-    `;
-    return database.prepare(query).all();
+      ${CHRONOLOGICAL_ORDER}
+    `).all();
   }
 
+  if (args.retryReviews) {
+    // Games whose newest staged candidate is waiting for an identity review.
+    return database.prepare(`
+      SELECT s.* FROM source_livestats_games s
+      LEFT JOIN games g ON g.game_id = s.game_id
+      WHERE (
+        SELECT c.status FROM source_import_analytical_candidates c
+        WHERE c.game_id = s.game_id ORDER BY c.candidate_id DESC LIMIT 1
+      ) = 'review_required'
+      ${CHRONOLOGICAL_ORDER}
+    `).all();
+  }
+
+  // Every eligible game that has not been promoted yet, including games that
+  // previously failed or needed review: a retry is cheap and idempotent.
   const baseQuery = `
-    SELECT s.*
-    FROM source_livestats_games s
-    LEFT JOIN team_games tg ON tg.game_id = s.game_id
+    SELECT s.* FROM source_livestats_games s
     LEFT JOIN games g ON g.game_id = s.game_id
-    WHERE tg.team_game_id IS NULL
-      AND COALESCE(g.status, 'scheduled_or_import_pending') <> 'boxscore_import_failed'
+    WHERE NOT EXISTS (SELECT 1 FROM team_games tg WHERE tg.game_id = s.game_id)
       AND COALESCE(g.status, '') NOT IN ('scheduled', 'not_played')
-    ORDER BY s.provider_game_id
+    ${CHRONOLOGICAL_ORDER}
   `;
-
-  if (args.limit === null) {
-    return database.prepare(baseQuery).all();
-  }
-
+  if (args.limit === null) return database.prepare(baseQuery).all();
   return database.prepare(`${baseQuery} LIMIT ?`).all(args.limit);
 }
 
@@ -1498,12 +1515,12 @@ function importPlayerGames(database, gameId, data, teamIdsByLiveStatsNumber, pla
   const hasProviderPlayerId = playerGamesColumnsCache.has("provider_player_id");
   const playerColumns = [
     "game_id", "player_id", "team_id", ...(hasProviderPlayerId ? ["provider_player_id"] : []),
-    "player_name", "team_name", "shirt_number", "position", "minutes", "points",
+    "provider_team_id", "player_name", "team_name", "shirt_number", "position", "minutes", "points",
     "points_fast_break", "points_in_paint", "points_second_chance", "off_reb", "def_reb", "tot_reb",
     "assists", "steals", "blocks", "blocks_received", "personal_fouls", "fouls_drawn", "turnovers",
     "fgm", "fga", "tpm", "tpa", "ftm", "fta", "plus_minus", "starter", "captain",
   ];
-  const immutableColumns = new Set(["game_id", "player_name", "team_name", "shirt_number", "player_id"]);
+  const immutableColumns = new Set(["game_id", "player_name", "team_name", "shirt_number"]);
   const updateColumns = playerColumns.filter((column) => !immutableColumns.has(column));
   const insert = database.prepare(
     `INSERT INTO player_games (${playerColumns.map((column) => `"${column}"`).join(",")})
@@ -1526,6 +1543,7 @@ function importPlayerGames(database, gameId, data, teamIdsByLiveStatsNumber, pla
         playerId,
         teamId,
         ...(hasProviderPlayerId ? [player.playerId ?? null] : []),
+        providerTeamId(team),
         player.name,
         teamName,
         String(player.shirtNumber ?? ""),
@@ -1627,8 +1645,10 @@ async function importMapping(database, mapping, options = {}) {
   let transactionOpen = true;
   let committedReview = false;
   try {
-    const homeTeamId = upsertTeam(database, homeTeam.name, "fiba_livestats", providerTeamId(homeTeam));
-    const awayTeamId = upsertTeam(database, awayTeam.name, "fiba_livestats", providerTeamId(awayTeam));
+    // LiveStats team codes (e.g. "TRT") are only unique inside one competition,
+    // so the persisted crosswalk key is scoped by ARC league.
+    const homeTeamId = upsertTeam(database, homeTeam.name, "fiba_livestats", scopedTeamCode(mapping, homeTeam));
+    const awayTeamId = upsertTeam(database, awayTeam.name, "fiba_livestats", scopedTeamCode(mapping, awayTeam));
 
     const teamIdsByLiveStatsNumber = new Map([
       ["1", homeTeamId],
@@ -1672,6 +1692,10 @@ async function importMapping(database, mapping, options = {}) {
         if (occurrence) database.prepare("UPDATE team_games SET source_team_occurrence_id=? WHERE game_id=? AND team_id=?")
           .run(occurrence.team_occurrence_id, mapping.game_id, teamIdsByLiveStatsNumber.get(String(teamNumber)));
       }
+      // The projection is rebuilt from scratch. Upserting over the previous
+      // rows kept their old player_id, so an identity correction never reached
+      // player_games/lineups while events moved to the new player.
+      database.prepare("DELETE FROM player_games WHERE game_id=?").run(mapping.game_id);
       const playerGames = importPlayerGames(database, mapping.game_id, data, teamIdsByLiveStatsNumber, playerResolver, sourceContext);
       // Candidate projection replaces events inside this savepoint. Remove their
       // dependent links first; rollback restores the active relationships.
@@ -1730,7 +1754,7 @@ async function importMapping(database, mapping, options = {}) {
 
 function promoteCandidate(importRunId) {
   const args = [lineupReconstructorPath, "--database", databasePath, "--promote-import-run-id", importRunId];
-  const process = spawnSync(
+  const reconstructor = spawnSync(
     identityPython,
     args,
     {
@@ -1744,20 +1768,20 @@ function promoteCandidate(importRunId) {
     },
   );
 
-  if (process.error) {
-    throw new Error(`Lineup reconstructor could not start (${identityPython}): ${process.error.message}`);
+  if (reconstructor.error) {
+    throw new Error(`Lineup reconstructor could not start (${identityPython}): ${reconstructor.error.message}`);
   }
 
   const output = {};
-  for (const line of (process.stdout ?? "").split(/\r?\n/)) {
+  for (const line of (reconstructor.stdout ?? "").split(/\r?\n/)) {
     const separatorIndex = line.indexOf("=");
     if (separatorIndex === -1) continue;
     output[line.slice(0, separatorIndex)] = line.slice(separatorIndex + 1);
   }
 
-  if (process.status !== 0) {
+  if (reconstructor.status !== 0) {
     throw new Error(
-      output.error || (process.stderr ?? "").trim() || `Candidate promotion failed for import ${importRunId}`,
+      output.error || (reconstructor.stderr ?? "").trim() || `Candidate promotion failed for import ${importRunId}`,
     );
   }
 
@@ -1772,6 +1796,8 @@ function promoteCandidate(importRunId) {
   const args = parseArgs(process.argv);
   const database = initializeDatabase(databasePath);
   ensurePhase2Columns(database);
+  const overrideCount = syncIdentityOverrides(database, databasePath);
+  if (overrideCount > 0) console.log(`Identity overrides loaded: ${overrideCount}`);
 
   // Initialize DLQ for tracking failed imports
   const dlq = new DeadLetterQueue(database);
@@ -1833,134 +1859,113 @@ function promoteCandidate(importRunId) {
     let maxEventTypesHandled = 0;
     let successCount = 0;
     let failureCount = 0;
+    let reviewCount = 0;
     let totalLineups = 0;
     let totalLineupSegments = 0;
     let lineupFailureCount = 0;
 
-    for (const mapping of mappings) {
+    const classify = (error) => {
+      const identityError = [
+        "AMBIGUOUS_PLAYER_IDENTITY",
+        "PLAYER_IDENTITY_CONFLICT",
+        "UNRESOLVED_PLAYER_IDENTITY",
+      ].find((code) => error.message.includes(code));
+      if (error.identityReviews?.length) return { errorType: "identity_review", identityError: null };
+      if (identityError) return { errorType: identityError.toLowerCase(), identityError };
+      if (error.message.includes("LiveStats request failed")) return { errorType: "network_error", identityError: null };
+      if (error.message.includes("Unexpected end of JSON input")) return { errorType: "json_parse_error", identityError: null };
+      if (error.message.includes("Missing")) return { errorType: "data_validation_error", identityError: null };
+      return { errorType: "unknown_error", identityError: null };
+    };
+
+    const recordFailure = (mapping, error, errorType, identityError, entityType, entityKey) => {
+      // DLQ issues must not abort processing of remaining games.
       try {
-        const result = await importMapping(database, mapping, args);
-        totalPlayerGames += result.playerGames;
-        totalEvents += result.events;
-        maxEventTypesHandled = Math.max(maxEventTypesHandled, result.eventTypesHandled);
-        successCount += 1;
-        console.log(
-          `Imported ${result.gameId} (${result.matchId}): ${result.homeTeam} vs ${result.awayTeam}, player_games=${result.playerGames}, events=${result.events}, event_types=${result.eventTypesHandled}`,
-        );
+        dlq.recordFailure(mapping, errorType, error.message, {
+          provider: "fiba_livestats",
+          entityType,
+          entityKey,
+          context: {
+            game_id: mapping.game_id,
+            league_id: mapping.league_id,
+            season_id: mapping.season_id,
+            match_id: mapping.match_id,
+            provider_game_id: mapping.provider_game_id,
+            identity_reviews: error.identityReviews ?? [],
+            identity_error_type: identityError ?? null,
+          },
+        });
+      } catch (dlqError) {
+        console.error(`DLQ record failed for ${mapping.game_id} (${mapping.match_id}): ${dlqError.message}`);
+      }
+    };
 
-        // Lineup reconstruction runs only after a successful boxscore import,
-        // and its outcome must never flip an already-succeeded game to failed.
-        try {
-          const lineupResult = promoteCandidate(result.importRunId);
-          totalLineups += lineupResult.lineupsCreated;
-          totalLineupSegments += lineupResult.lineupSegmentsCreated;
-          console.log(
-            `Lineups for ${result.gameId}: status=${lineupResult.status}, lineups=${lineupResult.lineupsCreated}, lineup_segments=${lineupResult.lineupSegmentsCreated}`,
-          );
-        } catch (lineupError) {
-          lineupFailureCount += 1;
-          console.error(`Lineup reconstruction failed for ${result.gameId}: ${lineupError.message}`);
-          const identityError = [
-            "AMBIGUOUS_PLAYER_IDENTITY",
-            "PLAYER_IDENTITY_CONFLICT",
-            "UNRESOLVED_PLAYER_IDENTITY",
-          ].find((code) => lineupError.message.includes(code));
-
-          try {
-            dlq.recordFailure(mapping, identityError ? identityError.toLowerCase() : "lineup_reconstruction_error", lineupError.message, {
-              provider: "fiba_livestats",
-              entityType: identityError ? "player_occurrence" : "game",
-              entityKey: result.gameId,
-              context: {
-                game_id: mapping.game_id,
-                league_id: mapping.league_id,
-                season_id: mapping.season_id,
-                match_id: mapping.match_id,
-                provider_game_id: mapping.provider_game_id,
-                identity_error_type: identityError ?? null,
-              },
-            });
-          } catch (dlqError) {
-            console.error(
-              `DLQ record failed for lineup reconstruction of ${result.gameId}: ${dlqError.message}`,
-            );
-          }
-        }
+    for (const mapping of mappings) {
+      let staged;
+      try {
+        staged = await importMapping(database, mapping, args);
       } catch (error) {
-        failureCount += 1;
-
-        // Determine error type for DLQ categorization
-        let errorType = "unknown_error";
-        const identityError = [
-          "AMBIGUOUS_PLAYER_IDENTITY",
-          "PLAYER_IDENTITY_CONFLICT",
-          "UNRESOLVED_PLAYER_IDENTITY",
-        ].find((code) => error.message.includes(code));
-        if (error.identityReviews?.length) {
-          errorType = "identity_review";
-        } else if (identityError) {
-          errorType = identityError.toLowerCase();
-        } else if (error.message.includes("LiveStats request failed")) {
-          errorType = "network_error";
-        } else if (error.message.includes("Unexpected end of JSON input")) {
-          errorType = "json_parse_error";
-        } else if (error.message.includes("Missing")) {
-          errorType = "data_validation_error";
-        }
-
-        // Record failure in DLQ for later analysis/retry.
-        // DLQ issues must not abort processing of remaining games.
-        try {
-          dlq.recordFailure(mapping, errorType, error.message, {
-            provider: "fiba_livestats",
-            entityType: error.identityReviews?.length || identityError ? "player_occurrence" : null,
-            entityKey: error.identityReviews?.map((review) => review.key).join(",") || null,
-            context: {
-              game_id: mapping.game_id,
-              league_id: mapping.league_id,
-              season_id: mapping.season_id,
-              match_id: mapping.match_id,
-              provider_game_id: mapping.provider_game_id,
-              identity_reviews: error.identityReviews ?? [],
-              identity_error_type: identityError ?? null,
-            },
-          });
-        } catch (dlqError) {
-          console.error(
-            `DLQ record failed for ${mapping.game_id} (${mapping.match_id}): ${dlqError.message}`,
-          );
-        }
-
-        // Mark game as failed in games table
-        database
-          .prepare(
-            `
-            UPDATE games
-            SET status = ?
-            WHERE game_id = ?
-            `,
-          )
-          .run("boxscore_import_failed", mapping.game_id);
-
-        console.error(
-          `Failed ${mapping.game_id} (${mapping.match_id}): ${error.message}`,
+        const { errorType, identityError } = classify(error);
+        if (errorType === "identity_review") reviewCount += 1;
+        else failureCount += 1;
+        recordFailure(
+          mapping, error, errorType, identityError,
+          error.identityReviews?.length || identityError ? "player_occurrence" : null,
+          error.identityReviews?.map((review) => review.key).join(",") || null,
         );
+        database.prepare("UPDATE games SET status = ? WHERE game_id = ?").run(
+          errorType === "identity_review" ? "identity_review_required" : "boxscore_import_failed",
+          mapping.game_id,
+        );
+        const label = errorType === "identity_review" ? "Review" : "Failed";
+        console.error(`${label} ${mapping.game_id} (${mapping.match_id}): ${error.message}`);
+        continue;
+      }
+
+      // Nothing is written to the analytical tables until promotion succeeds,
+      // so a game only counts as imported after this step.
+      try {
+        const lineupResult = promoteCandidate(staged.importRunId);
+        successCount += 1;
+        totalPlayerGames += staged.playerGames;
+        totalEvents += staged.events;
+        maxEventTypesHandled = Math.max(maxEventTypesHandled, staged.eventTypesHandled);
+        totalLineups += lineupResult.lineupsCreated;
+        totalLineupSegments += lineupResult.lineupSegmentsCreated;
+        dlq.markResolved(mapping, "Imported and promoted successfully.");
+        console.log(
+          `Imported ${staged.gameId} (${staged.matchId}): ${staged.homeTeam} vs ${staged.awayTeam}, player_games=${staged.playerGames}, events=${staged.events}, lineup_segments=${lineupResult.lineupSegmentsCreated}`,
+        );
+      } catch (lineupError) {
+        failureCount += 1;
+        lineupFailureCount += 1;
+        const { errorType, identityError } = classify(lineupError);
+        recordFailure(
+          mapping, lineupError,
+          identityError ? errorType : "lineup_reconstruction_error",
+          identityError,
+          identityError ? "player_occurrence" : "game",
+          staged.gameId,
+        );
+        database.prepare("UPDATE games SET status = ? WHERE game_id = ?").run("promotion_failed", mapping.game_id);
+        console.error(`Failed ${staged.gameId} (${staged.matchId}) at promotion: ${lineupError.message}`);
       }
     }
 
     console.log("");
-    console.log(`Import complete: succeeded=${successCount}, failed=${failureCount}`);
-    console.log(`Imported games: ${successCount}`);
+    console.log(`Import complete: succeeded=${successCount}, review=${reviewCount}, failed=${failureCount}`);
     console.log(`Imported player_games: ${totalPlayerGames}`);
     console.log(`Imported events: ${totalEvents}`);
     console.log(`Event types handled (max per game): ${maxEventTypesHandled}`);
     console.log(`Lineups created: ${totalLineups}`);
     console.log(`Lineup segments created: ${totalLineupSegments}`);
-    if (lineupFailureCount > 0) {
-      console.log(`Lineup reconstruction failures: ${lineupFailureCount}`);
+    console.log(`Lineup reconstruction failures: ${lineupFailureCount}`);
+    if (reviewCount > 0) {
+      console.log(`\n${reviewCount} game(s) need an identity decision. Run:`);
+      console.log("  py arc_identity_review_tool/identity_review_app.py --database data/arc2.db");
+      console.log("then: node scripts/import/import_livestats_games.mjs --retry-reviews");
     }
 
-    // Report DLQ stats
     const dlqStats = dlq.getFailureStats();
     if (dlqStats.length > 0) {
       console.log("\nDead Letter Queue Status:");
@@ -1968,6 +1973,7 @@ function promoteCandidate(importRunId) {
         console.log(`  ${stat.status}: ${stat.count} (max_retries=${stat.max_retries})`);
       }
     }
+    process.exitCode = failureCount > 0 ? 1 : 0;
   } finally {
     database.close();
   }

@@ -191,7 +191,7 @@ def resolve_substitution_occurrence(
     team_number = str(event.get("tno") or "")
     roster = team_roster.get(team_number) or {}
     game_teams = connection.execute(
-        "SELECT home_team_id, away_team_id FROM games WHERE game_id = ?",
+        "SELECT home_team_id, away_team_id, league_id FROM games WHERE game_id = ?",
         (game_id,),
     ).fetchone()
     if game_teams is None:
@@ -199,20 +199,16 @@ def resolve_substitution_occurrence(
     expected_team = normalize_text(game_teams[0 if team_number == "1" else 1]) if team_number in {"1", "2"} else None
     if expected_team is None or expected_team != str(team_id):
         raise LineupTransitionError(FAILURE_PLAYER_IDENTITY_CONFLICT, f"{FAILURE_PLAYER_IDENTITY_CONFLICT}: provider team number {team_number!r} does not map to game team {team_id}")
-    provider_team_id = normalize_text(roster.get("teamId") or roster.get("code"))
-    if provider_team_id:
+    source_team_code = normalize_text(roster.get("teamId") or roster.get("code"))
+    if source_team_code:
+        # LiveStats team codes are stored per competition: "<league_id>:<code>".
+        provider_team_id = f"{game_teams[2]}:{source_team_code}"
         mapped_team = connection.execute(
             "SELECT team_id FROM team_external_ids WHERE provider = 'fiba_livestats' AND external_team_id = ?",
             (provider_team_id,),
         ).fetchone()
-        expected_external = connection.execute(
-            "SELECT external_team_id FROM team_external_ids WHERE provider = 'fiba_livestats' AND team_id = ?",
-            (team_id,),
-        ).fetchone()
         if mapped_team is not None and str(mapped_team[0]) != str(team_id):
             raise LineupTransitionError(FAILURE_PLAYER_IDENTITY_CONFLICT, f"{FAILURE_PLAYER_IDENTITY_CONFLICT}: provider team ID {provider_team_id!r} belongs to another ARC team")
-        if expected_external is not None and normalize_text(expected_external[0]) != provider_team_id:
-            raise LineupTransitionError(FAILURE_PLAYER_IDENTITY_CONFLICT, f"{FAILURE_PLAYER_IDENTITY_CONFLICT}: provider team ID disagrees with game team {team_id}")
     players = roster.get("pl") or {}
     roster_items = list(players.items())
     provider_id = normalize_text(event.get("playerId"))
@@ -2206,8 +2202,8 @@ _IDENTITY_CHANGE_TABLES = {
     "players": ("player_id",),
     "player_aliases": ("alias_id",),
     "player_external_ids": ("player_id", "provider", "external_player_id"),
-    "manual_identity_resolutions": ("manual_resolution_id",),
-    "team_external_ids": ("team_id", "provider"),
+    "identity_overrides": ("override_id",),
+    "team_external_ids": ("team_id", "provider", "external_team_id"),
     "season_external_ids": ("season_id", "provider"),
     "league_external_ids": ("league_id", "provider"),
 }
@@ -2491,6 +2487,24 @@ def promote_import_candidate(connection: sqlite3.Connection, import_run_id: str)
         connection.execute(
             "UPDATE source_import_analytical_candidates SET status='promoted',error_message=NULL,updated_at=CURRENT_TIMESTAMP WHERE import_run_id=?",
             (import_run_id,),
+        )
+        # The promoted rows now live in the analytical tables and can be
+        # re-derived from the immutable source snapshot. Keep only the small
+        # audit header instead of a full copy of every row per import run.
+        compact = {
+            "compacted": 1,
+            "resolver_version": payload.get("resolver_version"),
+            "decision_set_sha256": payload.get("decision_set_sha256"),
+            "identity_base_sha256": payload.get("identity_base_sha256"),
+            "identity_change_counts": {
+                table: len(rows) for table, rows in (payload.get("identity_changes") or {}).items()
+            },
+            "player_games": len(projection.get("player_games", [])),
+            "events": len(projection.get("events", [])),
+        }
+        connection.execute(
+            "UPDATE source_import_analytical_candidates SET candidate_json=? WHERE import_run_id=?",
+            (json.dumps(compact, sort_keys=True, separators=(",", ":")), import_run_id),
         )
         connection.execute(
             "UPDATE source_import_runs SET status='imported',completed_at=CURRENT_TIMESTAMP,error_message=NULL WHERE import_run_id=?",

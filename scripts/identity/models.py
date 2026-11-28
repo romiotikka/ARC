@@ -37,6 +37,7 @@ class IdentityContext:
     last_name: str | None = None
     position: str | None = None
     ambiguous_source_name_group: bool = False
+    photo_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

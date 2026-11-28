@@ -1105,7 +1105,7 @@ class ProviderAdapterTests(unittest.TestCase):
         provider = StaticProvider("api_sports", ())
         resolver = IdentityResolver(database, providers=(provider,))
 
-        with self.assertRaisesRegex(ManualReviewRequired, "Ambiguous identity"):
+        with self.assertRaises(ManualReviewRequired) as raised:
             resolver.resolve(
                 IdentityContext(
                     raw_name="A. Ate",
@@ -1115,6 +1115,7 @@ class ProviderAdapterTests(unittest.TestCase):
                     provider="fiba_livestats",
                 )
             )
+        self.assertEqual(raised.exception.reason_code, "name_candidate_unconfirmed")
         self.assertEqual(database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 1)
         database.close()
 

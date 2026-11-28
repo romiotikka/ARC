@@ -1,108 +1,107 @@
+"""Review tool logic: scoped queue and override decisions (no UI)."""
+
+from __future__ import annotations
+
 import json
 import sqlite3
+import sys
 import tempfile
 import unittest
-import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "arc_identity_review_tool"))
 
-from arc_identity_review_tool.identity_review_app import ensure_tables, load_queue
+from review_logic import decide_new_player, decide_same_as, load_queue, open_db  # noqa: E402
+from scripts.identity.overrides import load_overrides, overrides_path  # noqa: E402
 
 
-class ManualIdentityReviewQueueTests(unittest.TestCase):
+def build_db(path: Path) -> None:
+    db = sqlite3.connect(path)
+    db.executescript((ROOT / "database" / "schema.sql").read_text(encoding="utf-8"))
+    db.execute("INSERT INTO leagues (league_id, name) VALUES (1, 'L')")
+    db.execute("INSERT INTO seasons VALUES (20242025, '24-25', 2024, 2025, CURRENT_TIMESTAMP)")
+    db.execute("INSERT INTO teams (team_id, canonical_name) VALUES (1, 'Rapla'), (2, 'Ogre')")
+    db.execute("INSERT INTO players (player_id, canonical_name, first_name, last_name) VALUES (7, 'Lock Wan Lam', 'Lock Wan', 'Lam')")
+    for game in ("g1", "g2", "g3"):
+        db.execute("INSERT INTO games (game_id, league_id, season_id, game_date) VALUES (?, 1, 20242025, ?)", (game, game))
+        db.execute(
+            "INSERT INTO source_livestats_games (game_id, league_id, season_id, provider_game_id, match_id, json_url) VALUES (?, 1, 20242025, ?, ?, 'x')",
+            (game, game, f"m-{game}"),
+        )
+    db.execute(
+        "INSERT INTO player_games (game_id, player_id, team_id, provider_team_id, player_name, team_name, shirt_number) VALUES ('g1', 7, 1, 'RAP', 'L. Lam', 'Rapla', '5')"
+    )
+    review = {
+        "key": "1|llam||6|p1", "game_id": None, "league_id": 1, "season_id": 20242025, "team_id": 2,
+        "team_code": "OGR", "raw_name": "L. Lam", "first_name": "Lock Wan", "last_name": "Lam",
+        "source_name_key": "lockwanlam", "jersey_number": "6", "provider": "fiba_livestats",
+        "reason_code": "name_candidate_unconfirmed", "reason": "...",
+        "candidate_players": [{"player_id": 7, "canonical_name": "Lock Wan Lam"}],
+    }
+    cascade = dict(review, key="other", raw_name="A. Bee", source_name_key="aabee", reason_code="withheld_cascade")
+    # Two waiting games for the same player-team-season collapse into one decision.
+    for run, game in (("r2", "g2"), ("r3", "g3")):
+        db.execute("INSERT INTO source_import_runs (import_run_id, provider, capture_kind, status) VALUES (?, 'fiba_livestats', 'initial_import', 'failed')", (run,))
+        db.execute("INSERT INTO source_game_snapshots (game_id, provider, capture_kind, payload_gzip, captured_body_sha256) VALUES (?, 'fiba_livestats', 'initial_import', x'00', ?)", (game, (game * 64)[:64]))
+        snapshot = db.execute("SELECT snapshot_id FROM source_game_snapshots WHERE game_id = ?", (game,)).fetchone()[0]
+        db.execute("INSERT INTO source_import_run_snapshots VALUES (?, ?)", (run, snapshot))
+        db.execute("INSERT INTO source_snapshot_normalizations (snapshot_id, game_id, normalizer_version, normalized_json_gzip, normalized_sha256, status) VALUES (?, ?, 'v', x'00', ?, 'complete')", (snapshot, game, (game * 64)[:64]))
+        norm = db.execute("SELECT normalization_id FROM source_snapshot_normalizations WHERE game_id = ?", (game,)).fetchone()[0]
+        payload = {"reviews": [dict(review, game_id=game), dict(cascade, game_id=game)]}
+        db.execute(
+            "INSERT INTO source_import_analytical_candidates (import_run_id, game_id, snapshot_id, normalization_id, status, candidate_json) VALUES (?, ?, ?, ?, 'review_required', ?)",
+            (run, game, snapshot, norm, json.dumps(payload)),
+        )
+    db.commit()
+    db.close()
+
+
+class ReviewLogicTests(unittest.TestCase):
     def setUp(self):
-        handle, name = tempfile.mkstemp(suffix=".db")
-        import os
-        os.close(handle)
-        self.path = Path(name)
-        self.db = sqlite3.connect(self.path)
-        self.db.row_factory = sqlite3.Row
-        self.db.executescript((ROOT / "database" / "schema.sql").read_text(encoding="utf-8"))
-        self.db.execute("INSERT INTO leagues(league_id,name) VALUES(1,'Test League')")
-        self.db.execute("INSERT INTO seasons(season_id,label,start_year,end_year) VALUES(20252026,'2025-26',2025,2026)")
-        self.db.execute("INSERT INTO teams(team_id,canonical_name) VALUES(1,'Test Team')")
-        self.db.execute("INSERT INTO players(player_id,canonical_name,first_name,last_name) VALUES(1,'Karmo Kilk','Karmo','Kilk')")
-        ensure_tables(self.db)
+        self.temp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp.name) / "arc2.db"
+        build_db(self.db_path)
+        self.con = open_db(self.db_path)
 
     def tearDown(self):
-        self.db.close()
-        self.path.unlink(missing_ok=True)
+        self.con.close()
+        self.temp.cleanup()
 
-    def _add_review(self, game_id, match_id, jersey):
-        self.db.execute("INSERT INTO games(game_id,league_id,season_id,status) VALUES(?,1,20252026,'pending')", (game_id,))
-        review = {
-            "key": f"1|kkilk||{jersey}|{game_id}", "game_id": game_id,
-            "league_id": 1, "season_id": 20252026, "team_id": 1,
-            "raw_name": "K. Kilk", "canonical_name_hint": "Kardo Kilk",
-            "first_name": "Kardo", "last_name": "Kilk",
-            "provider": "fiba_livestats", "jersey_number": str(jersey),
-            "reason": "Ambiguous identity: best score 0.50 is below the auto-match threshold and above the creation floor. Manual review required.",
-            "candidate_players": [{"player_id": 1, "canonical_name": "Karmo Kilk", "confidence": 0.5}],
-        }
-        self.db.execute("""INSERT INTO failed_imports
-            (game_id,league_id,season_id,provider,match_id,error_type,error_message,context_json)
-            VALUES(?,1,20252026,'fiba_livestats',?,'identity_review','review',?)""",
-            (game_id, match_id, json.dumps({"identity_reviews": [review]})))
-
-    def test_same_full_name_is_one_review_across_games(self):
-        self._add_review("game-1", "match-1", 7)
-        self._add_review("game-2", "match-2", 9)
-        queue = load_queue(self.db)
+    def test_queue_groups_by_scope_and_skips_cascades(self):
+        queue = load_queue(self.con)
         self.assertEqual(len(queue), 1)
-        self.assertTrue(queue[0]["reusable"])
-        self.assertEqual(queue[0]["canonical_name"], "Kardo Kilk")
-        self.assertEqual(len(queue[0]["occurrences"]), 2)
+        group = queue[0]
+        self.assertEqual((group.scope.team_code, group.scope.name_key, group.scope.jersey_number), ("OGR", "lockwanlam", None))
+        self.assertEqual(len(group.games), 2)
+        self.assertEqual(list(group.candidates), [7])
+        self.assertEqual(group.candidates[7]["history"][0]["team_code"], "RAP")
 
-    def test_initial_only_name_is_scoped_to_single_occurrence(self):
-        self.db.execute("INSERT INTO games(game_id,league_id,season_id,status) VALUES('game-initial',1,20252026,'pending')")
-        review = {
-            "key": "1|jsmith||7|a", "game_id": "game-initial", "team_id": 1,
-            "raw_name": "J. Smith", "canonical_name_hint": "J. Smith",
-            "provider": "fiba_livestats", "reason": "best score 0.50 is below the auto-match threshold and above the creation floor",
-            "candidate_players": [{"player_id": 1, "canonical_name": "Karmo Kilk", "confidence": 0.5}],
-        }
-        self.db.execute("""INSERT INTO failed_imports
-            (game_id,league_id,season_id,provider,match_id,error_type,error_message,context_json)
-            VALUES('game-initial',1,20252026,'fiba_livestats','match-initial','identity_review','review',?)""",
-            (json.dumps({"identity_reviews": [review]}),))
-        queue = load_queue(self.db)
-        self.assertEqual(len(queue), 1)
-        self.assertFalse(queue[0]["reusable"])
+    def test_same_as_writes_scoped_override_to_file_and_db(self):
+        group = load_queue(self.con)[0]
+        override = decide_same_as(self.con, self.db_path, group, 7, "transfer")
+        self.assertEqual(override["decision"], "same_as")
+        self.assertEqual((override["target_team_code"], override["target_name_key"]), ("RAP", "lockwanlam"))
+        self.assertEqual(overrides_path(self.db_path), self.db_path.parent / "identity_overrides.json")
+        self.assertEqual(len(load_overrides(overrides_path(self.db_path))), 1)
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM identity_overrides").fetchone()[0], 1)
+        # The tool never touches identity tables directly.
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM player_aliases").fetchone()[0], 0)
+        self.assertEqual(self.con.execute("SELECT identity_status FROM players WHERE player_id = 7").fetchone()[0], "unverified")
 
-    def test_existing_exact_canonical_player_is_added_as_candidate(self):
-        self.db.execute("INSERT INTO players(player_id,canonical_name,first_name,last_name,identity_status) VALUES(354,'Ojars Silins',NULL,NULL,'unverified')")
-        self._add_review("game-ojars", "match-ojars", 4)
-        # Replace the generic Kardo review payload with the actual Ojars occurrence.
-        self.db.execute("""UPDATE failed_imports SET context_json=? WHERE game_id='game-ojars'""", (json.dumps({"identity_reviews": [{
-            "key": "2|osilins||4|13", "game_id": "game-ojars", "team_id": 1,
-            "raw_name": "O. Silins", "canonical_name_hint": "Ojars Silins",
-            "first_name": "Ojars", "last_name": "Silins",
-            "provider": "fiba_livestats", "jersey_number": "4",
-            "reason": "Ambiguous identity: best score 0.50 is below the auto-match threshold and above the creation floor. Manual review required.",
-            "candidate_players": [{"player_id": 1, "canonical_name": "Karlis Silins", "confidence": 0.5}],
-        }]}),))
-        queue = load_queue(self.db)
-        self.assertEqual(len(queue), 1)
-        by_id = {int(c["player_id"]): c for c in queue[0]["candidates"]}
-        self.assertIn(354, by_id)
-        self.assertEqual(by_id[354]["canonical_name"], "Ojars Silins")
-        self.assertEqual(by_id[354]["match_basis"], "exact_canonical_name")
+    def test_new_player_decision_replaces_previous_decision_for_scope(self):
+        group = load_queue(self.con)[0]
+        decide_same_as(self.con, self.db_path, group, 7)
+        decide_new_player(self.con, self.db_path, group)
+        rows = load_overrides(overrides_path(self.db_path))
+        self.assertEqual([row["decision"] for row in rows], ["new_player"])
 
-    def test_exact_existing_player_is_candidate_even_without_resolver_candidates(self):
-        self.db.execute("INSERT INTO players(player_id,canonical_name,first_name,last_name) VALUES(354,'Ojars Silins','Ojars','Silins')")
-        self._add_review("game-ojars-empty", "match-ojars-empty", 4)
-        self.db.execute("""UPDATE failed_imports SET context_json=? WHERE game_id='game-ojars-empty'""", (json.dumps({"identity_reviews": [{
-            "key": "2|osilins||4|13", "game_id": "game-ojars-empty", "team_id": 1,
-            "raw_name": "O. Silins", "canonical_name_hint": "Ojars Silins",
-            "first_name": "Ojars", "last_name": "Silins", "provider": "fiba_livestats",
-            "reason": "best score 0.50 is below the auto-match threshold and above the creation floor",
-            "candidate_players": [],
-        }]}),))
-        queue = load_queue(self.db)
-        self.assertEqual(len(queue), 1)
-        self.assertEqual([c["player_id"] for c in queue[0]["candidates"]], [354])
+    def test_same_as_requires_an_imported_target(self):
+        self.con.execute("INSERT INTO players (player_id, canonical_name) VALUES (8, 'Nobody Yet')")
+        group = load_queue(self.con)[0]
+        with self.assertRaises(ValueError):
+            decide_same_as(self.con, self.db_path, group, 8)
 
 
 if __name__ == "__main__":

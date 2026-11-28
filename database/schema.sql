@@ -72,24 +72,44 @@ CREATE TABLE IF NOT EXISTS player_external_ids (
     UNIQUE (provider, external_player_id)
 );
 
--- Explicit, reusable human identity decisions for source occurrences.
--- The key is based on a provider plus a full source name, never an abbreviated display name.
-CREATE TABLE IF NOT EXISTS manual_identity_resolutions (
-    manual_resolution_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    provider TEXT NOT NULL,
-    source_identity_key TEXT NOT NULL UNIQUE,
-    canonical_source_name TEXT NOT NULL,
-    first_name TEXT,
-    last_name TEXT,
-    arc_player_id INTEGER NOT NULL,
-    evidence_json TEXT,
+-- Rare, human-confirmed identity decisions. A decision is scoped to one
+-- player-team-season occurrence scope (league, season, source team code,
+-- normalized source name, optional jersey). It never applies to another
+-- team or season. Decisions reference people through natural source keys,
+-- not ARC player_ids, so they survive a full rebuild. The canonical copy
+-- lives in data/identity_overrides.json; this table is loaded from it.
+CREATE TABLE IF NOT EXISTS identity_overrides (
+    override_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL DEFAULT 'fiba_livestats',
+    league_id INTEGER NOT NULL,
+    season_id INTEGER NOT NULL,
+    team_code TEXT NOT NULL,
+    source_name_key TEXT NOT NULL,
+    jersey_number TEXT,
+    decision TEXT NOT NULL CHECK (decision IN ('same_as', 'new_player')),
+    target_league_id INTEGER,
+    target_season_id INTEGER,
+    target_team_code TEXT,
+    target_name_key TEXT,
+    target_jersey_number TEXT,
+    note TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (arc_player_id) REFERENCES players(player_id)
+    CHECK ((decision = 'same_as' AND target_league_id IS NOT NULL AND target_season_id IS NOT NULL
+            AND target_team_code IS NOT NULL AND target_name_key IS NOT NULL)
+        OR (decision = 'new_player' AND target_league_id IS NULL))
 );
 
-CREATE INDEX IF NOT EXISTS idx_manual_identity_resolutions_player
-    ON manual_identity_resolutions (arc_player_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_identity_overrides_scope
+    ON identity_overrides (provider, league_id, season_id, team_code, source_name_key, COALESCE(jersey_number, ''));
+
+-- Single schema version marker. Fresh databases are created from this file;
+-- there is no in-place migration path for pre-v2 databases (rebuild instead).
+CREATE TABLE IF NOT EXISTS arc_schema_version (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    version INTEGER NOT NULL,
+    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+INSERT OR IGNORE INTO arc_schema_version (singleton, version) VALUES (1, 2);
 
 CREATE TABLE IF NOT EXISTS games (
     game_id TEXT PRIMARY KEY,
@@ -213,6 +233,7 @@ CREATE TABLE IF NOT EXISTS events (
     game_id TEXT NOT NULL,
     action_number INTEGER,
     period INTEGER,
+    period_type TEXT, -- LiveStats periodType (REGULAR/OVERTIME); OT restarts period at 1
     clock TEXT,
     team_id INTEGER,
     player_id INTEGER,
@@ -361,7 +382,14 @@ CREATE INDEX IF NOT EXISTS idx_source_candidates_game_status
 
 CREATE TRIGGER IF NOT EXISTS trg_source_candidates_payload_immutable
 BEFORE UPDATE OF import_run_id, game_id, snapshot_id, normalization_id, candidate_json
-ON source_import_analytical_candidates BEGIN
+ON source_import_analytical_candidates
+WHEN NOT (
+    NEW.import_run_id IS OLD.import_run_id AND NEW.game_id IS OLD.game_id
+    AND NEW.snapshot_id IS OLD.snapshot_id AND NEW.normalization_id IS OLD.normalization_id
+    AND OLD.status = 'promoted' AND NEW.status = 'promoted'
+    AND json_extract(NEW.candidate_json, '$.compacted') = 1
+)
+BEGIN
     SELECT RAISE(ABORT, 'candidate payload and source links are immutable');
 END;
 
@@ -776,6 +804,13 @@ CREATE INDEX IF NOT EXISTS idx_player_games_game
 CREATE INDEX IF NOT EXISTS idx_player_games_player
     ON player_games (player_id);
 
+-- One real person appears at most once per game.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_player_games_one_person_per_game
+    ON player_games (game_id, player_id) WHERE player_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_player_games_source_occurrence
+    ON player_games (source_player_occurrence_id) WHERE source_player_occurrence_id IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS idx_source_snapshots_game_provider
     ON source_game_snapshots (game_id, provider, captured_at);
 CREATE INDEX IF NOT EXISTS idx_source_snapshots_provider_game
@@ -795,13 +830,15 @@ CREATE INDEX IF NOT EXISTS idx_reconstruction_runs_game
 CREATE INDEX IF NOT EXISTS idx_reconstruction_run_segments_order
     ON reconstruction_run_segments (reconstruction_run_id, team_id, period, start_action_number);
 
+-- A team may hold several IDs per provider (e.g. one LiveStats code per
+-- competition, stored as "<league_id>:<code>"); each ID belongs to one team.
 CREATE TABLE IF NOT EXISTS team_external_ids (
     team_id          INTEGER NOT NULL,
     provider         TEXT    NOT NULL,
     external_team_id TEXT    NOT NULL,
     created_at       TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (team_id) REFERENCES teams(team_id),
-    PRIMARY KEY (team_id, provider),
+    PRIMARY KEY (team_id, provider, external_team_id),
     UNIQUE (provider, external_team_id)
 );
 

@@ -1402,7 +1402,7 @@ def test_unmapped_provider_preserves_review_for_low_confidence_match() -> None:
         r.resolve(_ctx("R. Berzins"))
     except ManualReviewRequired as exc:
         raised = True
-        check("reason notes below auto-match", "below the auto-match threshold" in str(exc))
+        check("reason code marks an unconfirmed name candidate", exc.reason_code == "name_candidate_unconfirmed")
 
     check("ManualReviewRequired raised", raised)
     check("no new player created", _player_count(db) == 1)
@@ -1427,18 +1427,17 @@ def test_full_source_names_disambiguate_real_collisions() -> None:
             last_name=last,
             canonical_name_hint=f"{incoming} {last}",
         )
-        raised = False
-        try:
-            resolver.resolve(context)
-        except ManualReviewRequired:
-            raised = True
-        check(f"{incoming} does not match {existing}", raised)
-        check(f"{incoming} does not create a duplicate", _player_count(db) == 1)
+        # Policy 2026-11-29: an explicitly different full given name with the
+        # same surname is a different person. It must not merge and must not
+        # block creation behind a manual review.
+        created = resolver.resolve(context)
+        check(f"{incoming} does not match {existing}", created.player_id != "existing")
+        check(f"{incoming} is created as a new player", created.status == ResolverStatus.CREATED)
+        check("exactly one new player was created", _player_count(db) == 2)
 
-        _seed(db, "incoming", f"{incoming} {last}", incoming, last)
-        _seed_history(db, "incoming", game_id=f"g-incoming-{incoming}", team_id=1, jersey="13")
+        _seed_history(db, created.player_id, game_id=f"g-incoming-{incoming}", team_id=1, jersey="13")
         result = resolver.resolve(context)
-        check(f"full source name selects {incoming}", result.player_id == "incoming")
+        check(f"full source name selects {incoming}", result.player_id == created.player_id)
 
 
 def test_full_name_evidence_and_known_source_id() -> None:
