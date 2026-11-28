@@ -1,45 +1,54 @@
+from __future__ import annotations
+
 from scripts.identity.providers.api_sports import ApiSportsProvider
 
 
-provider = ApiSportsProvider()
+def test_get_teams_uses_provider_native_identifiers(monkeypatch) -> None:
+    provider = object.__new__(ApiSportsProvider)
+    calls: list[tuple[str, dict[str, str]]] = []
 
-print("=" * 50)
-print("SEARCH")
-print("=" * 50)
+    def fake_get(endpoint: str, params: dict[str, str]) -> dict:
+        calls.append((endpoint, params))
+        return {"response": [{"id": 204, "name": "Test Team", "code": "TST"}]}
 
-players = provider.search_players("Kitsing")
+    monkeypatch.setattr(provider, "_get", fake_get)
 
-print(f"Found {len(players)} players\n")
+    teams = provider.get_teams(
+        external_league_id="204",
+        external_season="2025",
+    )
 
-for player in players:
-    print(player)
-
-
-print("\n" + "=" * 50)
-print("TEAMS")
-print("=" * 50)
-
-teams = provider.get_teams(
-    league_id=204,
-    season=2025
-)
-
-print(f"Found {len(teams)} teams\n")
-
-for team in teams[:5]:
-    print(team)
+    assert calls == [("/teams", {"league": "204", "season": "2025"})]
+    assert len(teams) == 1
+    assert teams[0].team_id == 204
+    assert teams[0].name == "Test Team"
 
 
-print("\n" + "=" * 50)
-print("ROSTER")
-print("=" * 50)
+def test_get_season_roster_uses_provider_native_identifiers(monkeypatch) -> None:
+    provider = object.__new__(ApiSportsProvider)
+    calls: list[tuple[str, dict[str, str]]] = []
 
-roster = provider.get_season_roster(
-    team_id=480,
-    season=2025
-)
+    def fake_get(endpoint: str, params: dict[str, str]) -> dict:
+        calls.append((endpoint, params))
+        return {
+            "response": [
+                {
+                    "id": 4801,
+                    "firstname": "Test",
+                    "lastname": "Player",
+                    "nationality": "Estonia",
+                }
+            ]
+        }
 
-print(f"Roster size: {len(roster)}\n")
+    monkeypatch.setattr(provider, "_get", fake_get)
 
-for player in roster:
-    print(player)
+    roster = provider.get_season_roster(
+        external_team_id="480",
+        external_season="2025",
+    )
+
+    assert calls == [("/players", {"team": "480", "season": "2025"})]
+    assert len(roster) == 1
+    assert roster[0].external_player_id == "4801"
+    assert roster[0].canonical_name == "Test Player"

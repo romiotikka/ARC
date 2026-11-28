@@ -19,6 +19,7 @@ function parseArgs(argv) {
     eventsOnly: false,
     recaptureSource: false,
     reprocessIdentities: false,
+    reprocessAll: false,
     retryCandidate: null,
   };
 
@@ -40,6 +41,9 @@ function parseArgs(argv) {
       args.recaptureSource = true;
     } else if (arg === "--reprocess-identities") {
       args.reprocessIdentities = true;
+    } else if (arg === "--reprocess-all") {
+      args.reprocessAll = true;
+      args.limit = null;
     } else if (arg === "--retry-candidate") {
       args.retryCandidate = argv[index + 1];
       index += 1;
@@ -198,6 +202,7 @@ function resolveLiveStatsPlayerOccurrences(mapping, data, teamIdsByLiveStatsNumb
   const occurrences = new Map();
   const rosterKeysByIdentifier = {
     providerPlayerId: new Map(),
+    pno: new Map(),
     shirtNumber: new Map(),
   };
   const rosterOccurrenceKeys = new WeakMap();
@@ -280,6 +285,7 @@ function resolveLiveStatsPlayerOccurrences(mapping, data, teamIdsByLiveStatsNumb
         rosterOccurrenceKeys.set(player, key);
         for (const [identifierType, identifier] of [
           ["providerPlayerId", player.playerId],
+          ["pno", rosterEntryId],
           ["shirtNumber", player.shirtNumber],
         ]) {
           const normalizedIdentifier = normalizeText(identifier);
@@ -310,12 +316,14 @@ function resolveLiveStatsPlayerOccurrences(mapping, data, teamIdsByLiveStatsNumb
       }
     }
     const id = normalizeText(evidence.providerPlayerId);
+    const pno = normalizeText(evidence.pno);
     const jersey = normalizeText(evidence.shirtNumber);
     const idMatches = id ? new Set(rosterKeysByIdentifier.providerPlayerId.get(`${teamNumber}|${id}`) ?? []) : null;
+    const pnoMatches = pno ? new Set(rosterKeysByIdentifier.pno.get(`${teamNumber}|${pno}`) ?? []) : null;
     const jerseyMatches = jersey ? new Set(rosterKeysByIdentifier.shirtNumber.get(`${teamNumber}|${jersey}`) ?? []) : null;
     const otherTeamHasId = id && Object.entries(data.tm ?? {}).some(([otherTeam, other]) =>
       otherTeam !== String(teamNumber) && Object.values(other.pl ?? {}).some((player) => normalizeText(player.playerId) === id));
-    const evidenceSets = [nameKey ? nameMatches : null, idMatches, jerseyMatches].filter(Boolean);
+    const evidenceSets = [nameKey ? nameMatches : null, idMatches, pnoMatches, jerseyMatches].filter(Boolean);
     if (!evidenceSets.length) return { key: null, status: "unresolved" };
     if (evidenceSets.some((set) => set.size === 0)) {
       return { key: null, status: otherTeamHasId || evidenceSets.some((set) => set.size > 0) ? "conflict" : "unresolved" };
@@ -345,6 +353,11 @@ function resolveLiveStatsPlayerOccurrences(mapping, data, teamIdsByLiveStatsNumb
   const process = spawnSync(identityPython, [identityBridgePath, "--database", databasePath], {
     input: JSON.stringify({ occurrences: [...occurrences.values()], additional_teams: additionalTeams }),
     encoding: "utf8",
+    env: {
+      ...globalThis.process.env,
+      PYTHONIOENCODING: "utf-8",
+      PYTHONUTF8: "1",
+    },
     windowsHide: true,
   });
   if (process.error) {
@@ -353,7 +366,9 @@ function resolveLiveStatsPlayerOccurrences(mapping, data, teamIdsByLiveStatsNumb
   if (process.status !== 0) {
     throw new Error(`IdentityResolver bridge failed: ${process.stderr.trim() || process.stdout.trim()}`);
   }
-
+if (process.stderr?.trim()) {
+  console.error(process.stderr.trim());
+}
   let output;
   try {
     output = JSON.parse(process.stdout);
@@ -488,12 +503,20 @@ function applyIdentityChanges(database, changes) {
 }
 
 function identityStateSha256(database) {
-  const tables = ["players", "player_aliases", "player_external_ids", "team_external_ids", "season_external_ids", "league_external_ids"];
+  const tables = ["players", "player_aliases", "player_external_ids", "manual_identity_resolutions", "team_external_ids", "season_external_ids", "league_external_ids"];
   const state = {};
   for (const table of tables) {
     state[table] = database.prepare(`SELECT * FROM "${table}"`).all()
       .map((row) => Object.fromEntries(Object.entries(row)))
-      .sort((left, right) => stableJson(left).localeCompare(stableJson(right)));
+      .sort((left, right) => {
+        const a = Array.from(stableJson(left), (character) => character.codePointAt(0));
+        const b = Array.from(stableJson(right), (character) => character.codePointAt(0));
+        const length = Math.min(a.length, b.length);
+        for (let index = 0; index < length; index += 1) {
+          if (a[index] !== b[index]) return a[index] - b[index];
+        }
+        return a.length - b.length;
+      });
   }
   return sha256(Buffer.from(stableJson(state), "utf8"));
 }
@@ -502,12 +525,12 @@ function buildLiveStatsPlayerLookup(data) {
   const lookup = new Map();
 
   for (const [teamNumber, team] of Object.entries(data.tm ?? {})) {
-    const teamLookup = { providerPlayerId: new Map(), shirtNumber: new Map(), players: [] };
+    const teamLookup = { providerPlayerId: new Map(), pno: new Map(), shirtNumber: new Map(), players: [] };
 
     for (const [playerKey, player] of Object.entries(team.pl ?? {})) {
       const record = { rosterEntryId: String(playerKey), player, name: normalizeText(player.name ?? player.scoreboardName) };
       teamLookup.players.push(record);
-      for (const [namespace, value] of [["providerPlayerId", player.playerId], ["shirtNumber", player.shirtNumber]]) {
+      for (const [namespace, value] of [["providerPlayerId", player.playerId], ["pno", playerKey], ["shirtNumber", player.shirtNumber]]) {
         const normalized = normalizeText(value);
         if (!normalized) continue;
         if (!teamLookup[namespace].has(normalized)) teamLookup[namespace].set(normalized, []);
@@ -530,7 +553,8 @@ function resolvePlayerNameFromAction(action, playerLookupByTeam) {
   const teamLookup = playerLookupByTeam.get(String(action.tno));
   const ids = teamLookup?.providerPlayerId.get(normalizeText(action.playerId)) ?? [];
   const jerseys = teamLookup?.shirtNumber.get(normalizeText(action.shirtNumber)) ?? [];
-  const candidates = ids.length ? ids : jerseys;
+  const pnos = teamLookup?.pno.get(normalizeText(action.pno)) ?? [];
+  const candidates = ids.length ? ids : pnos.length ? pnos : jerseys;
   return candidates.length === 1 ? candidates[0].name : null;
 }
 
@@ -577,6 +601,8 @@ function resolveSecondaryPlayerName(action, playerLookupByTeam) {
   const evidence = secondaryIdentityEvidence(action);
   const byId = teamLookup.providerPlayerId.get(normalizeText(evidence.providerPlayerId)) ?? [];
   if (byId.length === 1) return byId[0].name;
+  const byPno = teamLookup.pno.get(normalizeText(evidence.pno)) ?? [];
+  if (byPno.length === 1) return byPno[0].name;
   const byJersey = teamLookup.shirtNumber.get(normalizeText(evidence.shirtNumber)) ?? [];
   if (byJersey.length === 1) return byJersey[0].name;
 
@@ -1047,6 +1073,17 @@ function selectMappings(database, args) {
       .all(args.matchId);
   }
 
+  if (args.reprocessAll) {
+    const query = `
+      SELECT s.*
+      FROM source_livestats_games s
+      LEFT JOIN games g ON g.game_id = s.game_id
+      WHERE COALESCE(g.status, '') NOT IN ('scheduled', 'not_played')
+      ORDER BY s.provider_game_id
+    `;
+    return database.prepare(query).all();
+  }
+
   const baseQuery = `
     SELECT s.*
     FROM source_livestats_games s
@@ -1169,8 +1206,8 @@ function acquireSourceSnapshot(database, mapping, recapture = false) {
 
 function persistSnapshotInterpretation(database, mapping, data, snapshotId, playerResolver, options = {}) {
   const deferIdentityDecisions = options.deferIdentityDecisions === true;
-  const normalizerVersion = "arc-livestats-source-v3";
-  const resolverVersion = "identity-resolver-phase1-v2";
+  const normalizerVersion = "arc-livestats-source-v4";
+  const resolverVersion = "identity-resolver-phase1-v3";
   const shotObjectsByActionNumber = indexLiveStatsShotObjects(data);
   const normalizedJson = stableJson(data);
   const normalizedHash = sha256(Buffer.from(normalizedJson, "utf8"));
@@ -1202,11 +1239,11 @@ function persistSnapshotInterpretation(database, mapping, data, snapshotId, play
           confidence: identity.identity?.confidence ?? null,
           status: identity.identity?.status ?? "unresolved", evidence: { teamNumber, entryKey,
             providerPlayerId: player.playerId ?? null, jerseyNumber: player.shirtNumber ?? null,
-          pno: player.pno ?? null, name: player.name ?? player.scoreboardName ?? null,
+          pno: String(entryKey), name: player.name ?? player.scoreboardName ?? null,
           resolverEvidence: identity.identity?.evidence ?? null } });
       }
     }
-    const resolverVersion = "identity-resolver-phase1-v2";
+    const resolverVersion = "identity-resolver-phase1-v3";
     const rosterCanonical = rosterRows.map(({ occurrenceKey, playerId, status, confidence, evidence }) => ({ occurrenceKey, playerId, status, confidence, evidence }));
     const decisionHash = sha256(Buffer.from(stableJson({ resolverVersion, decisions: rosterCanonical }), "utf8"));
     const setStatus = rosterRows.some((row) => !row.playerId) ? "contains_review" : "complete";
@@ -1215,7 +1252,7 @@ function persistSnapshotInterpretation(database, mapping, data, snapshotId, play
       identity_occurrence_key: row.occurrenceKey,
       arc_player_id: row.playerId,
       status: row.playerId ? "resolved" : ["ambiguous", "conflict", "unresolved", "review"].includes(row.status) ? row.status : "review",
-      decision_source: "resolver",
+      decision_source: row.status === "manual_match" ? "manual" : "resolver",
       evidence_json: stableJson({ ...row.evidence, resolverOutcome: row.status, confidence: row.confidence }),
     }));
     if (deferIdentityDecisions) {
@@ -1235,10 +1272,11 @@ function persistSnapshotInterpretation(database, mapping, data, snapshotId, play
       decision = { decision_set_id: Number(result.lastInsertRowid), status: setStatus, decision_set_sha256: decisionHash };
       const insertDecision = database.prepare(`INSERT INTO identity_decisions
         (decision_set_id,normalization_id,player_occurrence_id,arc_player_id,status,decision_source,evidence_json)
-        VALUES(?,?,?,?,?,'resolver',?)`);
+        VALUES(?,?,?,?,?,?,?)`);
       for (const row of rosterRows) {
         const status = row.playerId ? "resolved" : ["ambiguous", "conflict", "unresolved", "review"].includes(row.status) ? row.status : "review";
         insertDecision.run(decision.decision_set_id, normalizationId, row.occurrenceId, row.playerId, status,
+          row.status === "manual_match" ? "manual" : "resolver",
           stableJson({ ...row.evidence, resolverOutcome: row.status, confidence: row.confidence }));
       }
     }
@@ -1268,14 +1306,14 @@ function persistSnapshotInterpretation(database, mapping, data, snapshotId, play
         (normalization_id,team_occurrence_id,identity_occurrence_key,source_ordinal,roster_entry_key,provider_player_id,pno,original_name,display_name,first_name,last_name,jersey_number,position,starter)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         normalizationId, teamOccurrenceId, result.key, Number(rosterOrdinal), entryKey,
-        normalizeText(player.playerId), normalizeText(player.pno), normalizeText(player.name),
+        normalizeText(player.playerId), normalizeText(entryKey), normalizeText(player.name),
         normalizeText(player.scoreboardName), normalizeText(player.internationalFirstName ?? player.firstName),
         normalizeText(player.internationalFamilyName ?? player.familyName), normalizeText(player.shirtNumber),
         normalizeText(player.playingPosition), toInteger(player.starter),
       );
       const playerOccurrenceId = Number(playerResult.lastInsertRowid);
       rosterIds.set(result.key, playerOccurrenceId);
-      rosterRows.push({ occurrenceId: playerOccurrenceId, occurrenceKey: result.key, playerId: result.identity?.player_id ?? null, confidence: result.identity?.confidence ?? null, status: result.identity?.status ?? "unresolved", evidence: { teamNumber, entryKey, providerPlayerId: player.playerId ?? null, jerseyNumber: player.shirtNumber ?? null, pno: player.pno ?? null, name: player.name ?? player.scoreboardName ?? null, resolverEvidence: result.identity?.evidence ?? null } });
+      rosterRows.push({ occurrenceId: playerOccurrenceId, occurrenceKey: result.key, playerId: result.identity?.player_id ?? null, confidence: result.identity?.confidence ?? null, status: result.identity?.status ?? "unresolved", evidence: { teamNumber, entryKey, providerPlayerId: player.playerId ?? null, jerseyNumber: player.shirtNumber ?? null, pno: String(entryKey), name: player.name ?? player.scoreboardName ?? null, resolverEvidence: result.identity?.evidence ?? null } });
     }
   }
 
@@ -1287,7 +1325,7 @@ function persistSnapshotInterpretation(database, mapping, data, snapshotId, play
     identity_occurrence_key: row.occurrenceKey,
     arc_player_id: row.playerId,
     status: row.playerId ? "resolved" : ["ambiguous", "conflict", "unresolved", "review"].includes(row.status) ? row.status : "review",
-    decision_source: "resolver",
+    decision_source: row.status === "manual_match" ? "manual" : "resolver",
     evidence_json: stableJson({ ...row.evidence, resolverOutcome: row.status, confidence: row.confidence }),
   }));
   let decisionSetId = null;
@@ -1695,7 +1733,15 @@ function promoteCandidate(importRunId) {
   const process = spawnSync(
     identityPython,
     args,
-    { encoding: "utf8", windowsHide: true },
+    {
+      encoding: "utf8",
+      env: {
+        ...globalThis.process.env,
+        PYTHONIOENCODING: "utf-8",
+        PYTHONUTF8: "1",
+      },
+      windowsHide: true,
+    },
   );
 
   if (process.error) {
@@ -1772,6 +1818,10 @@ function promoteCandidate(importRunId) {
     // ── End events-only mode ─────────────────────────────────────────────────
 
     const mappings = selectMappings(database, args);
+
+    if (args.reprocessAll) {
+      console.log(`Full reprocessing mode: ${mappings.length} registered LiveStats games selected.`);
+    }
 
     if (mappings.length === 0) {
       console.log("No LiveStats games to import.");

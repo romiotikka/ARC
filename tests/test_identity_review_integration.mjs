@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const tempDir = mkdtempSync(join(tmpdir(), "arc-review-"));
@@ -133,16 +134,60 @@ try {
   });
   const fullNameResult = new DatabaseSync(databasePath, { readOnly: true });
   const stagedFullName = fullNameResult.prepare("SELECT status,candidate_json FROM source_import_analytical_candidates WHERE game_id=?").get("game-full-name");
-  assert.equal(stagedFullName.status, "reconstruction_failed");
-  const stagedProjection = JSON.parse(stagedFullName.candidate_json).projection;
-  assert.equal(stagedProjection.player_games[0].player_id, 2);
-  assert.equal(stagedProjection.events[0].player_id, 2);
+  assert.equal(stagedFullName.status, "review_required");
+  const stagedReview = JSON.parse(stagedFullName.candidate_json).reviews[0];
+  assert.equal(stagedReview.raw_name, "J. Smith");
+  assert.equal(stagedReview.jersey_number, "7");
+  assert.match(stagedReview.reason, /no independent ID or jersey evidence confirms it|Ambiguous identity/);
   assert.equal(fullNameResult.prepare("SELECT COUNT(*) AS count FROM player_games WHERE game_id=?").get("game-full-name").count, 0);
   assert.equal(fullNameResult.prepare("SELECT COUNT(*) AS count FROM events WHERE game_id=?").get("game-full-name").count, 0);
   assert.equal(fullNameResult.prepare("SELECT COUNT(*) AS count FROM players").get().count, 2);
   assert.equal(fullNameResult.prepare("PRAGMA foreign_key_check").all().length, 0);
   fullNameResult.close();
-  console.log("PASS ambiguous LiveStats identity is retained as actionable review context");
+
+  // A human decision must carry across a different game with the same full
+  // source name, even when the short LiveStats name and jersey are ambiguous.
+  const manualNameKey = createHash("sha256")
+    .update("fiba_livestats\x1fname\x1fjamessmith", "utf8")
+    .digest("hex");
+  const manualDb = new DatabaseSync(databasePath);
+  manualDb.prepare(`INSERT INTO manual_identity_resolutions
+      (provider,source_identity_key,canonical_source_name,first_name,last_name,arc_player_id,evidence_json)
+      VALUES(?,?,?,?,?,?,?)`)
+    .run("fiba_livestats", manualNameKey, "James Smith", "James", "Smith", 2, JSON.stringify({ decision: "matched_existing" }));
+  manualDb.prepare("INSERT INTO games (game_id, league_id, season_id, status) VALUES (?, ?, ?, ?)")
+    .run("game-manual-followup", 1, 20252026, "pending");
+  const manualPayload = {
+    tm: {
+      "1": { name: "Home", score: 0, pl: {
+        a: { name: "J. Smith", firstName: "James", familyName: "Smith", shirtNumber: "19", playingPosition: "G" },
+      } },
+      "2": { name: "Away", score: 0, pl: {} },
+    },
+    pbp: [{ actionNumber: 1, period: 1, clock: "10:00", tno: "1", player: "J. Smith", actionType: "2pt", success: 1 }],
+  };
+  manualDb.prepare(`INSERT INTO source_livestats_games
+      (game_id, league_id, season_id, provider_game_id, match_id, json_url)
+      VALUES (?, ?, ?, ?, ?, ?)`)
+    .run("game-manual-followup", 1, 20252026, "manual-followup-game", "manual-followup-1",
+      `data:application/json,${encodeURIComponent(JSON.stringify(manualPayload))}`);
+  manualDb.close();
+  execFileSync(process.execPath, [join(root, "scripts", "import", "import_livestats_games.mjs"), "--match-id", "manual-followup-1"], {
+    env: { ...process.env, ARC_DATABASE_PATH: databasePath, ARC_IDENTITY_PROVIDERS: "" },
+    stdio: "pipe",
+  });
+  const manualResult = new DatabaseSync(databasePath, { readOnly: true });
+  const manualCandidate = manualResult.prepare("SELECT status,candidate_json FROM source_import_analytical_candidates WHERE game_id=?").get("game-manual-followup");
+  assert.ok(manualCandidate, "manual mapping should produce an import candidate");
+  const manualBundle = JSON.parse(manualCandidate.candidate_json);
+  const manualDecision = manualBundle.identity_decisions.find((decision) => decision.arc_player_id === 2);
+  assert.equal(manualDecision.decision_source, "manual");
+  assert.equal(manualDecision.status, "resolved");
+  assert.equal(manualBundle.projection.player_games[0].player_id, 2);
+  assert.equal(manualResult.prepare("SELECT COUNT(*) AS count FROM players").get().count, 2);
+  assert.equal(manualResult.prepare("PRAGMA foreign_key_check").all().length, 0);
+  manualResult.close();
+  console.log("PASS human identity decision is reused across games through the LiveStats bridge");
 } finally {
   try {
     rmSync(databasePath, { force: true });

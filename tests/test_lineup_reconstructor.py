@@ -19,6 +19,7 @@ from lineup_reconstructor import (
     group_substitutions_by_batch,
     lineup_hash_for_players,
     logical_period_number,
+    load_game_row_by_id,
     LineupTransitionError,
     process_game,
     prepare_team_substitutions,
@@ -105,6 +106,69 @@ class LineupReconstructorTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM lineup_segments WHERE game_id='atomic-game'").fetchone()[0], 1)
         failed = self.db.execute("SELECT snapshot_id,status FROM reconstruction_runs WHERE game_id='atomic-game' ORDER BY reconstruction_run_id DESC LIMIT 1").fetchone()
         self.assertEqual((failed[0], failed[1]), (new_snapshot, "failed"))
+
+    def test_load_game_row_selects_the_correct_normalization_version(self) -> None:
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("INSERT INTO teams(team_id,canonical_name) VALUES(3,'Team 3')")
+        self.db.execute("INSERT INTO games(game_id,league_id,season_id,home_team_id,away_team_id,status) VALUES('multi-normalizer-game',1,1,2,3,'boxscore_imported')")
+        self.db.execute("INSERT INTO source_livestats_games(game_id,league_id,season_id,provider_game_id,match_id,json_url) VALUES('multi-normalizer-game',1,1,'provider-multi','multi','mock://unused')")
+        snapshot_id = self.db.execute(
+            """INSERT INTO source_game_snapshots(game_id,provider,provider_game_id,capture_kind,payload_gzip,captured_body_sha256)
+               VALUES('multi-normalizer-game','fiba_livestats','provider-multi','initial_import',?,?)""",
+            (b'raw', 'a' * 64),
+        ).lastrowid
+        normalization_ids = []
+        decision_ids = []
+        for version in (3, 4):
+            normalization_id = self.db.execute(
+                """INSERT INTO source_snapshot_normalizations(snapshot_id,game_id,normalizer_version,normalized_json_gzip,normalized_sha256,status)
+                   VALUES(?,'multi-normalizer-game',?,?,?,'complete')""",
+                (snapshot_id, f'arc-livestats-source-v{version}', b'{}', str(version) * 64),
+            ).lastrowid
+            decision_set_id = self.db.execute(
+                """INSERT INTO identity_decision_sets(normalization_id,decision_set_version,resolver_version,decision_set_sha256,status)
+                   VALUES(?,1,?,?, 'complete')""",
+                (normalization_id, f'resolver-v{version}', str(version) * 64),
+            ).lastrowid
+            normalization_ids.append(normalization_id)
+            decision_ids.append(decision_set_id)
+
+        old_normalization, new_normalization = normalization_ids
+        old_decisions, new_decisions = decision_ids
+        self.db.execute(
+            "INSERT INTO active_game_source_snapshots(game_id,snapshot_id,normalization_id) VALUES('multi-normalizer-game',?,?)",
+            (snapshot_id, old_normalization),
+        )
+        self.db.execute(
+            "INSERT INTO active_identity_decision_sets(game_id,normalization_id,decision_set_id) VALUES('multi-normalizer-game',?,?)",
+            (old_normalization, old_decisions),
+        )
+        self.db.commit()
+
+        # Normal operation must follow the active normalization pointer.
+        active_row = load_game_row_by_id(self.db, 'multi-normalizer-game')
+        self.assertEqual(active_row['normalization_id'], old_normalization)
+        self.assertEqual(active_row['decision_set_id'], old_decisions)
+
+        # Explicit snapshot reconstruction must select the latest normalization
+        # version for that snapshot, not an arbitrary row from the JOIN.
+        latest_row = load_game_row_by_id(self.db, 'multi-normalizer-game', int(snapshot_id))
+        self.assertEqual(latest_row['normalization_id'], new_normalization)
+        self.assertEqual(latest_row['decision_set_id'], new_decisions)
+
+        self.db.execute("DELETE FROM active_identity_decision_sets WHERE game_id='multi-normalizer-game'")
+        self.db.execute(
+            "UPDATE active_game_source_snapshots SET normalization_id=? WHERE game_id='multi-normalizer-game'",
+            (new_normalization,),
+        )
+        self.db.execute(
+            "INSERT INTO active_identity_decision_sets(game_id,normalization_id,decision_set_id) VALUES('multi-normalizer-game',?,?)",
+            (new_normalization, new_decisions),
+        )
+        self.db.commit()
+        promoted_row = load_game_row_by_id(self.db, 'multi-normalizer-game')
+        self.assertEqual(promoted_row['normalization_id'], new_normalization)
+        self.assertEqual(promoted_row['decision_set_id'], new_decisions)
 
     def tearDown(self) -> None:
         self.db.close()

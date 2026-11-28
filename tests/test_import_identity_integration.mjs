@@ -299,21 +299,25 @@ try {
   occurrenceSetup.prepare("INSERT INTO player_aliases (player_id,alias_name,source) VALUES (?,?,?)").run(216,"A. Lippasaar","test");
   occurrenceSetup.prepare("INSERT INTO player_external_ids (player_id,provider,external_player_id) VALUES (?,?,?)").run(125,"fiba_livestats","live-125");
   occurrenceSetup.prepare("INSERT INTO player_external_ids (player_id,provider,external_player_id) VALUES (?,?,?)").run(216,"fiba_livestats","live-216");
+  // Keep Unicode identities in the database so the Node/Python identity-state
+  // hash comparison exercises locale-independent row ordering.
+  occurrenceSetup.prepare("INSERT INTO players (player_id,canonical_name,identity_status) VALUES (?,?,?)").run(300,"Martin Jurtom","verified");
+  occurrenceSetup.prepare("INSERT INTO players (player_id,canonical_name,identity_status) VALUES (?,?,?)").run(301,"Märt Rosenthal","verified");
   occurrenceSetup.prepare("INSERT INTO games (game_id,league_id,season_id,status) VALUES (?,?,?,?)").run("game-lippasaar-occurrences",1,20252026,"pending");
   const occurrencePayload = {
     tm: {
       "1": { name: "Home", score: 0, pl: {
-        "1": { name: "A. Lippasaar", firstName: "Arvan-Johhannes", familyName: "Lippasaar", playerId: "live-125", pno: "1", shirtNumber: "13", starter: 0 },
-        roster216: { name: "A. Lippasaar", firstName: "Arden-Joosep", familyName: "Lippasaar", playerId: "1", pno: "pno-216", shirtNumber: "1", starter: 0 },
+        "125": { name: "A. Lippasaar", firstName: "Arvan-Johhannes", familyName: "Lippasaar", playerId: "live-125", shirtNumber: "13", starter: 0 },
+        "216": { name: "A. Lippasaar", firstName: "Arden-Joosep", familyName: "Lippasaar", playerId: "live-216", shirtNumber: "1", starter: 0 },
       } },
       "2": { name: "Away", score: 0, pl: {} },
     },
     pbp: [
-      { actionNumber: 1, period: 1, clock: "08:00:00", tno: "1", player: "A. Lippasaar", playerId: "1", pno: "pno-216", shirtNumber: "1", actionType: "substitution", subType: "in", success: 1 },
-      { actionNumber: 2, period: 1, clock: "07:00:00", tno: "1", player: "A. Lippasaar", playerId: "live-125", pno: "pno-125", shirtNumber: "13", actionType: "substitution", subType: "in", success: 1 },
-      { actionNumber: 3, period: 1, clock: "06:00:00", tno: "1", player: "A. Lippasaar", playerId: "live-125", pno: "pno-125", shirtNumber: "1", actionType: "substitution", subType: "in", success: 1 },
-      { actionNumber: 4, period: 1, clock: "05:00:00", tno: "1", player: "A. Lippasaar", playerId: "1", pno: "1", shirtNumber: "1", actionType: "substitution", subType: "in", success: 1 },
-      { actionNumber: 5, period: 1, clock: "04:00:00", tno: "1", player: "A. Lippasaar", playerId: "live-125", shirtNumber: "13", secondaryPlayer: "A. Lippasaar", secondaryPlayerId: "1", secondaryShirtNumber: "1", actionType: "foul", success: 1 },
+      { actionNumber: 1, period: 1, clock: "08:00:00", tno: "1", player: "A. Lippasaar", pno: "216", shirtNumber: "1", actionType: "substitution", subType: "in", success: 1 },
+      { actionNumber: 2, period: 1, clock: "07:00:00", tno: "1", player: "A. Lippasaar", playerId: "live-125", shirtNumber: "13", actionType: "substitution", subType: "in", success: 1 },
+      { actionNumber: 3, period: 1, clock: "06:00:00", tno: "1", player: "A. Lippasaar", playerId: "live-125", shirtNumber: "1", actionType: "substitution", subType: "in", success: 1 },
+      { actionNumber: 4, period: 1, clock: "05:00:00", tno: "1", player: "A. Lippasaar", pno: "216", shirtNumber: "1", actionType: "substitution", subType: "in", success: 1 },
+      { actionNumber: 5, period: 1, clock: "04:00:00", tno: "1", player: "A. Lippasaar", playerId: "live-125", shirtNumber: "13", secondaryPlayer: "A. Lippasaar", secondaryPno: "216", secondaryShirtNumber: "1", actionType: "foul", success: 1 },
     ],
   };
   occurrenceSetup.prepare(
@@ -326,7 +330,9 @@ try {
   });
   assert.equal(occurrenceImport.status, 0, `${occurrenceImport.stdout}\n${occurrenceImport.stderr}`);
   const occurrenceResult = new DatabaseSync(databasePath, { readOnly: true });
-  const occurrenceProjection = JSON.parse(occurrenceResult.prepare("SELECT candidate_json FROM source_import_analytical_candidates WHERE game_id=?").get("game-lippasaar-occurrences").candidate_json).projection;
+  const occurrenceCandidate = occurrenceResult.prepare("SELECT status,error_message,candidate_json FROM source_import_analytical_candidates WHERE game_id=? ORDER BY candidate_id DESC LIMIT 1").get("game-lippasaar-occurrences");
+  assert.notEqual(occurrenceCandidate.error_message, "Identity tables changed after candidate resolution; stage a fresh candidate before promotion");
+  const occurrenceProjection = JSON.parse(occurrenceCandidate.candidate_json).projection;
   const occurrenceEvents = occurrenceProjection.events.sort((a,b) => a.action_number - b.action_number);
   const playerByJersey = new Map(occurrenceProjection.player_games.map((row) => [row.shirt_number, row.player_id]));
   assert.equal(occurrenceEvents[0].player_id, 216);
@@ -337,7 +343,7 @@ try {
   assert.equal(occurrenceEvents[4].event_secondary_player_id, 216);
   assert.equal(playerByJersey.get("1"), 216);
   assert.equal(playerByJersey.get("13"), 125);
-  for (const [index, expected] of [[0, { playerId: "1", pno: "pno-216", shirtNumber: "1", player: "A. Lippasaar", tno: "1" }], [1, { playerId: "live-125", pno: "pno-125", shirtNumber: "13", player: "A. Lippasaar", tno: "1" }]]) {
+  for (const [index, expected] of [[0, { pno: "216", shirtNumber: "1", player: "A. Lippasaar", tno: "1" }], [1, { playerId: "live-125", shirtNumber: "13", player: "A. Lippasaar", tno: "1" }]]) {
     const metadata = JSON.parse(occurrenceEvents[index].metadata_json);
     for (const [field, value] of Object.entries(expected)) assert.equal(metadata[field], value);
     assert.deepEqual(metadata.arcIdentityResolution, { primary: "resolved", secondary: "not_applicable" });
@@ -372,8 +378,8 @@ try {
     shirtNumber: String(index + 21),
     starter: 1,
   }));
-  const lippasaar125 = { name: "A. Lippasaar", firstName: "Arvan-Johhannes", familyName: "Lippasaar", playerId: "live-125", pno: "pno-125", shirtNumber: "13", starter: 0 };
-  const lippasaar216 = { name: "A. Lippasaar", firstName: "Arden-Joosep", familyName: "Lippasaar", playerId: "live-216", pno: "pno-216", shirtNumber: "1", starter: 0 };
+  const lippasaar125 = { name: "A. Lippasaar", firstName: "Arvan-Johhannes", familyName: "Lippasaar", playerId: "live-125", shirtNumber: "13", starter: 0 };
+  const lippasaar216 = { name: "A. Lippasaar", firstName: "Arden-Joosep", familyName: "Lippasaar", playerId: "live-216", shirtNumber: "1", starter: 0 };
   const endToEndPayload = {
     tm: {
       "1": { name: "E2E Home", score: 7, tot_sPoints: 7, tot_sFieldGoalsMade: 3, tot_sFieldGoalsAttempted: 5,
@@ -448,8 +454,8 @@ try {
       provider_player_id: row.provider_player_id, pno: row.pno,
       jersey_number: row.jersey_number, roster_entry_key: row.roster_entry_key,
     })), [
-      { provider_player_id: "live-216", pno: "pno-216", jersey_number: "1", roster_entry_key: "lippasaar216" },
-      { provider_player_id: "live-125", pno: "pno-125", jersey_number: "13", roster_entry_key: "lippasaar125" },
+      { provider_player_id: "live-216", pno: "lippasaar216", jersey_number: "1", roster_entry_key: "lippasaar216" },
+      { provider_player_id: "live-125", pno: "lippasaar125", jersey_number: "13", roster_entry_key: "lippasaar125" },
     ]);
     assert.equal(endToEndResult.prepare(`SELECT COUNT(*) AS count FROM identity_decisions id
       JOIN identity_decision_sets ds USING(decision_set_id) JOIN source_player_occurrences po

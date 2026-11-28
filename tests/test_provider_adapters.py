@@ -189,25 +189,22 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertEqual(api.calls, [])
         database.close()
 
-    def test_unique_strong_full_name_can_resolve_without_jersey(self) -> None:
+    def test_unique_strong_full_name_without_id_or_jersey_requires_review(self) -> None:
         candidate = PlayerCandidate(
             "basket", "no-jersey-id", "Oliver Metsalu", "Oliver", "Metsalu"
         )
         database, resolver, basket, api = self._basket_priority_resolver((candidate,))
 
-        result = resolver.resolve(
-            IdentityContext(
-                raw_name="Metsalu Oliver", first_name="Oliver", last_name="Metsalu",
-                team_id=4, season_id=20222023, league_id=1,
+        with self.assertRaisesRegex(ManualReviewRequired, "Ambiguous provider roster"):
+            resolver.resolve(
+                IdentityContext(
+                    raw_name="Metsalu Oliver", first_name="Oliver", last_name="Metsalu",
+                    team_id=4, season_id=20222023, league_id=1,
+                )
             )
-        )
 
-        self.assertEqual(result.status.value, "created")
-        self.assertEqual(
-            tuple(database.execute("SELECT canonical_name,first_name,last_name FROM players").fetchone()),
-            ("Oliver Metsalu", "Oliver", "Metsalu"),
-        )
-        self.assertEqual(api.calls, [])
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 0)
+        self.assertEqual(api.calls, [("1663", "2022")])
         database.close()
 
     def test_zunda_compound_surname_matches_exact_component_with_team_season_jersey(self) -> None:
@@ -307,7 +304,7 @@ class ProviderAdapterTests(unittest.TestCase):
         )
         database, resolver, basket, api = self._basket_priority_resolver(roster)
 
-        with self.assertRaisesRegex(ManualReviewRequired, "Multiple provider roster candidates"):
+        with self.assertRaisesRegex(ManualReviewRequired, "Ambiguous provider roster"):
             resolver.resolve(
                 IdentityContext(
                     raw_name="Oliver Metsalu", first_name="Oliver", last_name="Metsalu",

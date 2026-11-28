@@ -368,7 +368,15 @@ def load_game_row_by_id(
         JOIN source_livestats_games s ON s.game_id = g.game_id
         LEFT JOIN active_game_source_snapshots a ON a.game_id = g.game_id
         LEFT JOIN source_game_snapshots snap ON snap.snapshot_id = COALESCE(?, a.snapshot_id)
-        LEFT JOIN source_snapshot_normalizations n ON n.snapshot_id = snap.snapshot_id AND n.game_id = g.game_id
+        LEFT JOIN source_snapshot_normalizations n
+          ON n.normalization_id = CASE WHEN ? IS NOT NULL THEN (
+              SELECT candidate_normalization.normalization_id
+              FROM source_snapshot_normalizations candidate_normalization
+              WHERE candidate_normalization.snapshot_id = snap.snapshot_id
+                AND candidate_normalization.game_id = g.game_id
+              ORDER BY candidate_normalization.normalization_id DESC
+              LIMIT 1
+          ) ELSE a.normalization_id END
         LEFT JOIN active_identity_decision_sets ai ON ai.game_id = g.game_id AND ai.normalization_id = n.normalization_id
         LEFT JOIN identity_decision_sets d ON d.decision_set_id = CASE WHEN ? IS NOT NULL THEN (
             SELECT candidate.decision_set_id FROM identity_decision_sets candidate
@@ -378,7 +386,7 @@ def load_game_row_by_id(
         WHERE g.game_id = ?
         LIMIT 1
         """,
-        (source_snapshot_id, source_snapshot_id, game_id),
+        (source_snapshot_id, source_snapshot_id, source_snapshot_id, game_id),
     ).fetchone()
 
 
@@ -2198,6 +2206,7 @@ _IDENTITY_CHANGE_TABLES = {
     "players": ("player_id",),
     "player_aliases": ("alias_id",),
     "player_external_ids": ("player_id", "provider", "external_player_id"),
+    "manual_identity_resolutions": ("manual_resolution_id",),
     "team_external_ids": ("team_id", "provider"),
     "season_external_ids": ("season_id", "provider"),
     "league_external_ids": ("league_id", "provider"),
