@@ -92,6 +92,20 @@ def normalize_text(value: object) -> str | None:
     return text if text else None
 
 
+def _decision_confirms_row(connection: sqlite3.Connection, row) -> bool:
+    """True when the row's identity decision resolved to the row's player_id."""
+    if len(row) < 5 or row[4] is None or row[0] is None:
+        return False
+    try:
+        found = connection.execute(
+            "SELECT arc_player_id FROM identity_decisions WHERE identity_decision_id = ? AND status = 'resolved'",
+            (row[4],),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return False
+    return found is not None and str(found[0]) == str(row[0])
+
+
 def normalize_player_key(value: object) -> str:
     text = normalize_text(value) or ""
     decomposed = unicodedata.normalize("NFKD", text).casefold()
@@ -260,7 +274,7 @@ def resolve_substitution_occurrence(
     roster_jersey = normalize_text(source_player.get("shirtNumber"))
     roster_provider_id = normalize_text(source_player.get("playerId"))
     game_players = connection.execute(
-        "SELECT player_id, player_name, provider_player_id, shirt_number FROM player_games WHERE game_id = ? AND team_id = ?",
+        "SELECT player_id, player_name, provider_player_id, shirt_number, identity_decision_id FROM player_games WHERE game_id = ? AND team_id = ?",
         (game_id, team_id),
     ).fetchall()
     rows = list(game_players)
@@ -275,14 +289,31 @@ def resolve_substitution_occurrence(
             raise LineupTransitionError(FAILURE_PLAYER_IDENTITY_CONFLICT, f"{FAILURE_PLAYER_IDENTITY_CONFLICT}: provider roster jersey disagrees with this game's ARC player mapping at action {event.get('actionNumber')}")
         rows = matched
     if resolved_name_keys:
-        def arc_name_keys(player_id: str) -> set[str]:
-            values = list(item[0] for item in connection.execute("SELECT canonical_name FROM players WHERE player_id = ?", (player_id,)))
+        def arc_name_keys(row) -> set[str]:
+            # The box-score name stored on this game's player_games row is the
+            # provider's own spelling of the occurrence that the identity
+            # decision (including a manual override) mapped to this ARC player.
+            # It is trusted only when that recorded decision still points at the
+            # row's player_id, so a corrupted mapping is still caught.
+            # Matching against it keeps a legitimate decision such as
+            # "D. Gosnell" -> "Niko Demetrius Gosnell" from looking like a
+            # contradiction just because ARC's canonical initials differ.
+            player_id = str(row[0])
+            values = []
+            if _decision_confirms_row(connection, row):
+                values.append(row[1])
+            values.extend(item[0] for item in connection.execute("SELECT canonical_name FROM players WHERE player_id = ?", (player_id,)))
             values.extend(item[0] for item in connection.execute("SELECT alias_name FROM player_aliases WHERE player_id = ?", (player_id,)))
-            return {normalize_player_key(value) for value in values if normalize_text(value)}
+            keys = {normalize_player_key(value) for value in values if normalize_text(value)}
+            for value in values:
+                parts = (normalize_text(value) or "").split()
+                if len(parts) >= 2 and len(parts[0].rstrip(".")) > 1:
+                    keys.add(normalize_player_key(f"{parts[0][0]}. {' '.join(parts[1:])}"))
+            return keys
         event_name_keys = {name_key} if name_key else set()
         name_ids = {
             str(row[0]) for row in rows
-            if set.intersection(resolved_name_keys | event_name_keys, arc_name_keys(str(row[0])))
+            if set.intersection(resolved_name_keys | event_name_keys, arc_name_keys(row))
         }
         if name_ids:
             rows = [row for row in rows if str(row[0]) in name_ids]

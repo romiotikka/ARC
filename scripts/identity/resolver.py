@@ -215,7 +215,18 @@ class IdentityResolver:
 
         if provider_review_error is not None:
             code = provider_review_error.reason_code
-            if code not in _SOFT_PROVIDER_REASONS:
+            mapped = provider_review_error.details.get("mapped_arc_player_id")
+            stale_provider_jersey = (
+                code == "provider_known_id_conflict"
+                and local_result is not None
+                and mapped is not None
+                and str(mapped) == str(local_result.player_id)
+                and not provider_review_error.details.get("other_jersey_match")
+            )
+            # A known provider ID that already maps to the ARC player local
+            # evidence found is the same person; only the provider's jersey is
+            # stale (e.g. API-Sports kept last season's number).
+            if not stale_provider_jersey and code not in _SOFT_PROVIDER_REASONS:
                 # A contradiction that involves an existing ARC identity.
                 raise provider_review_error
             if local_result is None and local_review_error is None and candidates:
@@ -1271,7 +1282,12 @@ class IdentityResolver:
                     details={
                         "candidate_information": self._provider_candidate_details(
                             [(named_candidate, name_score, mapped_arc_id)]
-                        )
+                        ),
+                        "mapped_arc_player_id": mapped_arc_id,
+                        "other_jersey_match": any(
+                            candidate.external_player_id != named_candidate.external_player_id
+                            for candidate, _, _ in matching_jersey_candidates
+                        ),
                     },
                     reason_code="provider_known_id_conflict",
                 )

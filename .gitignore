@@ -13,3 +13,18 @@ data/data_backup/
 __pycache__/
 *.pyc
 .env
+
+# ajutised töö- ja testikaustad
+.tmp-*/
+.tmp-*
+.pytest_cache/
+.cache/
+*.zip
+
+# andmebaasikoopiad ja käitusraportid
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+data/identity_report.json
+logs/*.json
+logs/*.log

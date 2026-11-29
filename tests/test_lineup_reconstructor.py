@@ -342,6 +342,31 @@ class LineupReconstructorTests(unittest.TestCase):
             build_team_roster(roster, "1", self.db, {}, "starter-game", "2")
         self.assertEqual(caught.exception.code, FAILURE_PLAYER_IDENTITY_CONFLICT)
 
+    def _gosnell_game(self) -> dict:
+        self.db.execute("INSERT INTO teams(team_id,canonical_name) VALUES(7,'Gosnell opponent')")
+        self.db.execute("INSERT INTO games(game_id,league_id,season_id,home_team_id,away_team_id,status) VALUES('gosnell-game',1,1,2,7,'boxscore_imported')")
+        self.db.execute("INSERT INTO players(player_id,canonical_name) VALUES(501,'Niko Demetrius Gosnell')")
+        team_players = {"1": {"name": "D. Gosnell", "firstName": "D.", "familyName": "Gosnell", "shirtNumber": "3", "starter": 1}}
+        self.db.execute("INSERT INTO player_games(game_id,player_id,team_id,player_name,team_name,shirt_number,starter) VALUES('gosnell-game',501,2,'D. Gosnell','Team 2','3',1)")
+        for pid in range(502, 506):
+            name = f"Starter {pid} Player"
+            self.db.execute("INSERT INTO players(player_id,canonical_name) VALUES(?,?)", (pid, name))
+            team_players[str(pid)] = {"name": name, "firstName": f"Starter {pid}", "familyName": "Player", "shirtNumber": str(pid), "starter": 1}
+            self.db.execute("INSERT INTO player_games(game_id,player_id,team_id,player_name,team_name,shirt_number,starter) VALUES('gosnell-game',?,2,?,'Team 2',?,1)", (pid, name, str(pid)))
+        return {"tm": {"1": {"name": "Team 2", "pl": team_players}}}
+
+    def test_manual_decision_with_differing_initial_is_not_a_conflict(self) -> None:
+        """'D. Gosnell' mapped by an override to 'Niko Demetrius Gosnell' is valid."""
+        roster = self._gosnell_game()
+        with patch.object(reconstructor, "_decision_confirms_row", return_value=True):
+            self.assertEqual(set(build_team_roster(roster, "1", self.db, {}, "gosnell-game", "2")), {"501", "502", "503", "504", "505"})
+
+    def test_source_name_is_not_trusted_without_matching_decision(self) -> None:
+        roster = self._gosnell_game()
+        with patch.object(reconstructor, "_decision_confirms_row", return_value=False), self.assertRaises(LineupTransitionError) as caught:
+            build_team_roster(roster, "1", self.db, {}, "gosnell-game", "2")
+        self.assertEqual(caught.exception.code, FAILURE_PLAYER_IDENTITY_CONFLICT)
+
     def test_starter_name_only_ambiguity_is_not_guessed(self) -> None:
         rosters = self.add_lippasaar_occurrences()
         rosters["1"]["pl"]["starter-extra"] = {"name": "A. Lippasaar", "starter": 1}

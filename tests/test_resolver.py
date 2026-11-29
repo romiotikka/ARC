@@ -1760,3 +1760,24 @@ def test_api_sports_reversed_surname_initial_requires_independent_evidence() -> 
     )
     wrong_score = _score_candidate_with_context(context, wrong_jersey)
     assert resolver._provider_candidate_is_confident(context, wrong_jersey, wrong_score) is False
+
+
+def test_known_provider_id_stale_jersey_same_person_is_not_review() -> None:
+    """API-Sports kept an old jersey; the known ID and unique full name agree."""
+    roster = [
+        _candidate("api-known", "John Smith", "John", "Smith", jersey_number="33")
+    ]
+    db, resolver = _setup_provider_db(roster)
+    _seed(db, "john", "John Smith", "John", "Smith")
+    resolver.store_external_id("john", "fake", "api-known")
+    context = IdentityContext(
+        raw_name="John Smith", team_id=1, season_id=3, league_id=1,
+        jersey_number="34", first_name="John", last_name="Smith",
+        canonical_name_hint="John Smith",
+    )
+
+    result = resolver.resolve(context)
+
+    assert result.player_id == "john"
+    assert _player_count(db) == 1
+    assert _ext_player_id(db, "fake", "john") == "api-known"
