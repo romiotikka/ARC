@@ -64,7 +64,7 @@ const ids = (sql, ...params) => {
   try { return database.prepare(sql).all(...params); } finally { database.close(); }
 };
 const playerIdFor = (gameId, name) => ids(`SELECT pg.player_id FROM player_games pg JOIN players p USING (player_id)
-  WHERE pg.game_id = ? AND p.canonical_name = ?`, gameId, name)[0]?.player_id;
+  WHERE pg.game_id = ? AND (p.canonical_name = ? OR (pg.player_name = ? AND pg.team_name = 'Team NEW'))`, gameId, name, `${name[0]}. ${name.split(" ").pop()}`)[0]?.player_id;
 const invariants = () => ({ ...ids(`SELECT
   (SELECT COUNT(*) FROM player_games pg JOIN identity_decisions d ON d.identity_decision_id = pg.identity_decision_id
      WHERE pg.player_id IS NOT d.arc_player_id) AS a,
@@ -83,7 +83,7 @@ try {
   // Season 1 creates the identities; season 2 must recognise them.
   addGame("a-s1", S1, ["TRT", [["Mart", "Tamm", 5], ["Karmo", "Kilk", 7], ...filler("h", 10)]], ["KAL", filler("k", 20).concat([["Ivo", "Ilves", 30]])]);
   addGame("b-s2", S2, ["TRT", [["Mart", "Tamm", 9], ["Karmo", "Kilk", 7], ...filler("h", 10)]], ["PAR", [["Kardo", "Kilk", 12], ...filler("p", 40)]]);
-  addGame("c-s2", S2, ["NEW", [["Mart", "Tamm", 13], ...filler("n", 50)]], ["KAL", filler("k", 20).concat([["Ivo", "Ilves", 30]])]);
+  addGame("c-s2", S2, ["NEW", [["M.", "Tamm", 13], ...filler("n", 50)]], ["KAL", filler("k", 20).concat([["Ivo", "Ilves", 30]])]);
   let run = importer("--all");
   assert.match(run.stdout, /succeeded=2, review=1, failed=0/, run.stdout + run.stderr);
 
@@ -95,12 +95,12 @@ try {
   const decision = staged.reviews.find((review) => review.reason_code !== "withheld_cascade");
   assert.equal(decision.reason_code, "name_candidate_unconfirmed");
   assert.equal(decision.team_code, "NEW");
-  assert.equal(decision.source_name_key, "marttamm");
+  assert.equal(decision.source_name_key, "mtamm");
 
   // Human decision, scoped to NEW / season 2 / Mart Tamm.
   const sameAs = {
     override_id: "ov-mart", provider: "fiba_livestats", league_id: 1, season_id: S2, team_code: "NEW",
-    source_name_key: "marttamm", jersey_number: null, decision: "same_as", target_league_id: 1,
+    source_name_key: "mtamm", jersey_number: null, decision: "same_as", target_league_id: 1,
     target_season_id: S1, target_team_code: "TRT", target_name_key: "marttamm", target_jersey_number: null,
     note: null, created_at: "2026-11-29T00:00:00+00:00",
   };
@@ -123,6 +123,13 @@ try {
     WHERE s.game_id = 'c-s2' AND ? IN (l.player_1, l.player_2, l.player_3, l.player_4, l.player_5)`, mart)[0].n, 0);
   assert.deepEqual(invariants(), { a: 0, b: 0, c: 0 });
 
+  // Policy 2026-11-29: a unique full name follows a transfer to a new team
+  // with a new jersey without any manual decision.
+  addGame("t-s2", S2, ["XFR", [["Karmo", "Kilk", 77], ...filler("x", 70)]], ["PAR", [["Kardo", "Kilk", 12], ...filler("p", 40)]]);
+  run = importer("--match-id", "m-t-s2");
+  assert.match(run.stdout, /succeeded=1, review=0, failed=0/, run.stdout + run.stderr);
+  assert.equal(playerIdFor("t-s2", "Karmo Kilk"), playerIdFor("a-s1", "Karmo Kilk"));
+
   // Audit P0-3: two scopes in one game that point to the same person.
   addGame("d-s2", S2, ["DUP", [["Ivo", "Ilves", 31], ...filler("d", 60)]], ["KAL", filler("k", 20).concat([["Ivo", "Ilves", 30]])]);
   const ivoTarget = { target_league_id: 1, target_season_id: S1, target_team_code: "KAL", target_name_key: "ivoilves", target_jersey_number: null };
@@ -139,7 +146,7 @@ try {
   // Full rebuild: sources kept, everything else re-derived, overrides replayed.
   const rebuild = spawnSync(process.execPath, [join(root, "scripts/import/rebuild_arc.mjs"), "--yes", "--source", databasePath, "--target", databasePath], { env, encoding: "utf8" });
   assert.equal(rebuild.status, 0, rebuild.stdout + rebuild.stderr);
-  assert.match(rebuild.stdout, /games: eligible=4 imported=3 review=1 failed=0/);
+  assert.match(rebuild.stdout, /games: eligible=5 imported=4 review=1 failed=0/);
   assert.match(rebuild.stdout, /player_games_vs_decision=0 events_player_not_in_box_score=0 player_twice_in_game=0 lineup_with_duplicate_player=0/);
   assert.match(rebuild.stdout, /Rebuild promoted/);
   assert.equal(ids("SELECT COUNT(*) AS n FROM identity_overrides")[0].n, 2);

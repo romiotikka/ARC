@@ -1,5 +1,5 @@
 {
-  "description": "ARC competition registry. One entry per competition. league_id is ARC's internal integer; league_key is the source/provider key and the prefix of ARC game_ids (<league_key>_<provider_game_id>). See docs/ADDING_A_LEAGUE.md.",
+  "description": "ARC competition registry. One entry per competition. league_id is ARC's internal integer; league_key is the source/provider key and the prefix of ARC game_ids (<league_key>_<provider_game_id>). See docs/ADDING_A_LEAGUE.md. identity_require_cross_season_signal: true makes cross-team/season full-name matches also require a signal (same ARC team or same jersey before); default false (unique full name suffices).",
   "leagues": [
     {
       "league_id": 1,
@@ -9,8 +9,18 @@
       "region": "Northern Europe",
       "game_source": "fiba_livestats",
       "collector": "scripts/import/collect_estlatbl_seasons.mjs",
-      "identity_providers": ["basket", "api_sports"],
-      "seasons": [20212022, 20222023, 20232024, 20242025, 20252026]
+      "identity_providers": [
+        "basket",
+        "api_sports"
+      ],
+      "seasons": [
+        20212022,
+        20222023,
+        20232024,
+        20242025,
+        20252026
+      ],
+      "identity_require_cross_season_signal": false
     }
   ]
 }

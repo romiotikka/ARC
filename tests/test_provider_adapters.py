@@ -10,7 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.identity.exceptions import ManualReviewRequired, ProviderCoverageError, ProviderError
-from scripts.identity.models import IdentityContext, PlayerCandidate
+from scripts.identity.models import ResolverStatus, IdentityContext, PlayerCandidate
 from scripts.identity.providers.api_sports import ApiSportsProvider
 from scripts.identity.providers.base import IdentityProvider
 from scripts.identity.providers.basket import BasketProvider
@@ -189,21 +189,25 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertEqual(api.calls, [])
         database.close()
 
-    def test_unique_strong_full_name_without_id_or_jersey_requires_review(self) -> None:
+    def test_unique_strong_full_name_without_id_or_jersey_creates_new_player(self) -> None:
         candidate = PlayerCandidate(
             "basket", "no-jersey-id", "Oliver Metsalu", "Oliver", "Metsalu"
         )
         database, resolver, basket, api = self._basket_priority_resolver((candidate,))
 
-        with self.assertRaisesRegex(ManualReviewRequired, "Ambiguous provider roster"):
-            resolver.resolve(
-                IdentityContext(
-                    raw_name="Metsalu Oliver", first_name="Oliver", last_name="Metsalu",
-                    team_id=4, season_id=20222023, league_id=1,
-                )
+        # Policy 2026-11-29: ARC has no plausible candidate, so provider
+        # uncertainty cannot cause a false merge. Create a new person and
+        # link no provider ID.
+        result = resolver.resolve(
+            IdentityContext(
+                raw_name="Metsalu Oliver", first_name="Oliver", last_name="Metsalu",
+                team_id=4, season_id=20222023, league_id=1,
             )
+        )
+        self.assertEqual(result.status, ResolverStatus.CREATED)
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM player_external_ids WHERE provider IN ('basket', 'api_sports')").fetchone()[0], 0)
 
-        self.assertEqual(database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 0)
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 1)
         self.assertEqual(api.calls, [("1663", "2022")])
         database.close()
 
@@ -278,41 +282,49 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertEqual(_score_candidate_name("Karlis Zund", candidate), 0.0)
         self.assertLess(_score_candidate_name("Alice Zunda", candidate), 0.75)
 
-    def test_two_compound_surname_candidates_with_same_jersey_require_review(self) -> None:
+    def test_two_compound_surname_candidates_with_same_jersey_create_new_player(self) -> None:
         roster = (
             PlayerCandidate("basket", "23317", "Kārlis Šilke-Žunda", "Kārlis", "Šilke-Žunda", jersey_number="13"),
             PlayerCandidate("basket", "second-zunda", "Kārlis Žunda", "Kārlis", "Žunda", jersey_number="13"),
         )
         database, resolver, basket, api = self._basket_priority_resolver(roster)
 
-        with self.assertRaisesRegex(ManualReviewRequired, "Multiple provider roster candidates"):
-            resolver.resolve(
-                IdentityContext(
-                    raw_name="K. Zunda", first_name="Karlis", last_name="Zunda",
-                    team_id=4, season_id=20222023, league_id=1, jersey_number="13",
-                )
+        # Policy 2026-11-29: ARC has no plausible candidate, so provider
+        # uncertainty cannot cause a false merge. Create a new person and
+        # link no provider ID.
+        result = resolver.resolve(
+            IdentityContext(
+                raw_name="K. Zunda", first_name="Karlis", last_name="Zunda",
+                team_id=4, season_id=20222023, league_id=1, jersey_number="13",
             )
+        )
+        self.assertEqual(result.status, ResolverStatus.CREATED)
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM player_external_ids WHERE provider IN ('basket', 'api_sports')").fetchone()[0], 0)
 
-        self.assertEqual(database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 0)
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 1)
         self.assertEqual(api.calls, [])
         database.close()
 
-    def test_duplicate_strong_full_names_without_jersey_require_review(self) -> None:
+    def test_duplicate_strong_full_names_without_jersey_create_new_player(self) -> None:
         roster = (
             PlayerCandidate("basket", "oliver-1", "Oliver Metsalu", "Oliver", "Metsalu"),
             PlayerCandidate("basket", "oliver-2", "Metsalu Oliver", "Metsalu", "Oliver"),
         )
         database, resolver, basket, api = self._basket_priority_resolver(roster)
 
-        with self.assertRaisesRegex(ManualReviewRequired, "Ambiguous provider roster"):
-            resolver.resolve(
-                IdentityContext(
-                    raw_name="Oliver Metsalu", first_name="Oliver", last_name="Metsalu",
-                    team_id=4, season_id=20222023, league_id=1,
-                )
+        # Policy 2026-11-29: ARC has no plausible candidate, so provider
+        # uncertainty cannot cause a false merge. Create a new person and
+        # link no provider ID.
+        result = resolver.resolve(
+            IdentityContext(
+                raw_name="Oliver Metsalu", first_name="Oliver", last_name="Metsalu",
+                team_id=4, season_id=20222023, league_id=1,
             )
+        )
+        self.assertEqual(result.status, ResolverStatus.CREATED)
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM player_external_ids WHERE provider IN ('basket', 'api_sports')").fetchone()[0], 0)
 
-        self.assertEqual(database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 0)
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 1)
         self.assertEqual(api.calls, [])
         database.close()
 
@@ -492,19 +504,23 @@ class ProviderAdapterTests(unittest.TestCase):
                 self.assertEqual(api.calls, [])
                 database.close()
 
-    def test_api_initial_without_full_name_or_jersey_is_reviewed(self) -> None:
+    def test_api_initial_without_full_name_or_jersey_creates_new_player(self) -> None:
         candidate = PlayerCandidate("api_sports", "zunda", "Zunda K.", "K.", "Zunda")
         database, resolver, basket, api = self._basket_priority_resolver((), (candidate,))
 
-        with self.assertRaisesRegex(ManualReviewRequired, "Ambiguous provider roster"):
-            resolver.resolve(
-                IdentityContext(
-                    raw_name="K. Zunda", first_name="Karlis", last_name="Zunda",
-                    team_id=4, season_id=20222023, league_id=1, jersey_number="13",
-                )
+        # Policy 2026-11-29: ARC has no plausible candidate, so provider
+        # uncertainty cannot cause a false merge. Create a new person and
+        # link no provider ID.
+        result = resolver.resolve(
+            IdentityContext(
+                raw_name="K. Zunda", first_name="Karlis", last_name="Zunda",
+                team_id=4, season_id=20222023, league_id=1, jersey_number="13",
             )
+        )
+        self.assertEqual(result.status, ResolverStatus.CREATED)
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM player_external_ids WHERE provider IN ('basket', 'api_sports')").fetchone()[0], 0)
 
-        self.assertEqual(database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 0)
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 1)
         self.assertEqual(basket.calls, [("7102", "2023")])
         self.assertEqual(api.calls, [("1663", "2022")])
         database.close()
@@ -513,36 +529,44 @@ class ProviderAdapterTests(unittest.TestCase):
         candidate = PlayerCandidate("api_sports", "zunda", "Zunda K.", "K.", "Zunda")
         database, resolver, basket, api = self._basket_priority_resolver((), (candidate,))
 
-        with self.assertRaisesRegex(ManualReviewRequired, "Ambiguous provider roster"):
-            resolver.resolve(
-                IdentityContext(
-                    raw_name="K. Zunda", first_name="Karlis", last_name="Zunda",
-                    team_id=4, season_id=20222023, league_id=1, jersey_number="13",
-                )
+        # Policy 2026-11-29: ARC has no plausible candidate, so provider
+        # uncertainty cannot cause a false merge. Create a new person and
+        # link no provider ID.
+        result = resolver.resolve(
+            IdentityContext(
+                raw_name="K. Zunda", first_name="Karlis", last_name="Zunda",
+                team_id=4, season_id=20222023, league_id=1, jersey_number="13",
             )
+        )
+        self.assertEqual(result.status, ResolverStatus.CREATED)
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM player_external_ids WHERE provider IN ('basket', 'api_sports')").fetchone()[0], 0)
 
-        self.assertEqual(database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 0)
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 1)
         self.assertEqual(basket.calls, [("7102", "2023")])
         self.assertEqual(api.calls, [("1663", "2022")])
         database.close()
 
-    def test_basket_name_and_conflicting_jersey_require_review(self) -> None:
+    def test_basket_name_and_conflicting_jersey_create_new_player(self) -> None:
         roster = (
             PlayerCandidate("basket", "kristjan", "Kristjan Kitsing", "Kristjan", "Kitsing", jersey_number="33", position="F"),
             PlayerCandidate("basket", "kaspar", "Kaspar Kitsing", "Kaspar", "Kitsing", jersey_number="13", position="G"),
         )
         database, resolver, basket, api = self._basket_priority_resolver(roster)
 
-        with self.assertRaisesRegex(ManualReviewRequired, "jersey number"):
-            resolver.resolve(
-                IdentityContext(
-                    raw_name="Kristjan Kitsing", first_name="Kristjan", last_name="Kitsing",
-                    team_id=4, season_id=20222023, league_id=1,
-                    jersey_number="13", provider="fiba_livestats",
-                )
+        # Policy 2026-11-29: ARC has no plausible candidate, so provider
+        # uncertainty cannot cause a false merge. Create a new person and
+        # link no provider ID.
+        result = resolver.resolve(
+            IdentityContext(
+                raw_name="Kristjan Kitsing", first_name="Kristjan", last_name="Kitsing",
+                team_id=4, season_id=20222023, league_id=1,
+                jersey_number="13", provider="fiba_livestats",
             )
+        )
+        self.assertEqual(result.status, ResolverStatus.CREATED)
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM player_external_ids WHERE provider IN ('basket', 'api_sports')").fetchone()[0], 0)
 
-        self.assertEqual(database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 0)
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 1)
         self.assertEqual(api.calls, [])
         database.close()
 
@@ -689,25 +713,29 @@ class ProviderAdapterTests(unittest.TestCase):
                 )
                 _apply_configured_api_sports_mappings(resolver, [occurrence])
 
-            with self.assertRaisesRegex(ManualReviewRequired, "jersey number"):
-                resolver.resolve(
-                    IdentityContext(
-                        raw_name="R. Berzins",
-                        first_name="Roberts",
-                        last_name="Berzins",
-                        team_id=4,
-                        season_id=20222023,
-                        league_id=1,
-                        jersey_number="5",
-                        position="G",
-                        game_id="estlatbl_2023212002",
-                        provider="fiba_livestats",
-                    )
+            # Policy 2026-11-29: ARC has no plausible candidate, so provider
+            # uncertainty cannot cause a false merge. Create a new person and
+            # link no provider ID.
+            result = resolver.resolve(
+                IdentityContext(
+                    raw_name="R. Berzins",
+                    first_name="Roberts",
+                    last_name="Berzins",
+                    team_id=4,
+                    season_id=20222023,
+                    league_id=1,
+                    jersey_number="5",
+                    position="G",
+                    game_id="estlatbl_2023212002",
+                    provider="fiba_livestats",
                 )
+            )
+            self.assertEqual(result.status, ResolverStatus.CREATED)
+            self.assertEqual(database.execute("SELECT COUNT(*) FROM player_external_ids WHERE provider IN ('basket', 'api_sports')").fetchone()[0], 0)
 
         self.assertEqual(provider.calls, [("1663", "2022")])
-        self.assertEqual(database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 0)
-        self.assertEqual(database.execute("SELECT COUNT(*) FROM player_external_ids").fetchone()[0], 0)
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM players").fetchone()[0], 1)
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM player_external_ids WHERE provider = 'api_sports'").fetchone()[0], 0)
         self.assertEqual(
             database.execute(
                 "SELECT external_team_id FROM team_external_ids WHERE provider = 'api_sports'"

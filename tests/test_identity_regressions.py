@@ -121,9 +121,28 @@ class CrossSeason(unittest.TestCase):
         result = IdentityResolver(self.db).resolve(ctx("M. Tamm", "Mart", "Tamm", team=20, jersey="5"))
         self.assertEqual(result.player_id, 1)
 
-    def test_no_signal_requires_review(self):
+    def test_jersey_change_within_same_team_and_season_matches(self):
+        # Real case: Ralf Küttis, TalTech 2021-22, #35 in 19 games, then #32.
+        played(self.db, 1, team=10, season=S2, jersey="35", game="s2g1")
+        result = IdentityResolver(self.db).resolve(ctx("M. Tamm", "Mart", "Tamm", team=10, jersey="32"))
+        self.assertEqual(result.player_id, 1)
+
+    def test_recorded_middle_name_matches_with_signal(self):
+        # Real case: "Arturs Vucins" vs ARC "Arturs Henrijs Vucins", same team and jersey.
+        player(self.db, 3, "Arturs Henrijs", "Vucins")
+        played(self.db, 3, team=20, season=S1, jersey="0", game="s1g3")
+        result = IdentityResolver(self.db).resolve(ctx("A. Vucins", "Arturs", "Vucins", team=20, jersey="0"))
+        self.assertEqual(result.player_id, 3)
+
+    def test_unique_full_name_matches_new_team_and_jersey(self):
+        # Policy 2026-11-29 (measured: 5 decisions instead of 84 on 1131 games).
+        result = IdentityResolver(self.db).resolve(ctx("M. Tamm", "Mart", "Tamm", team=20, jersey="9"))
+        self.assertEqual(result.player_id, 1)
+
+    def test_strict_league_policy_requires_signal(self):
         with self.assertRaises(ManualReviewRequired) as raised:
-            IdentityResolver(self.db).resolve(ctx("M. Tamm", "Mart", "Tamm", team=20, jersey="9"))
+            IdentityResolver(self.db, signal_required_leagues=(LEAGUE,)).resolve(
+                ctx("M. Tamm", "Mart", "Tamm", team=20, jersey="9"))
         self.assertEqual(raised.exception.reason_code, "name_candidate_unconfirmed")
 
     def test_initials_only_never_use_cross_season_rule(self):

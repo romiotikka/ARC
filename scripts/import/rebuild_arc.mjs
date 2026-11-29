@@ -17,7 +17,7 @@
  *   node scripts/import/rebuild_arc.mjs --yes             # no prompt
  *   node scripts/import/rebuild_arc.mjs --collect         # refresh schedules first (network)
  *   node scripts/import/rebuild_arc.mjs --resume <candidate.db>
- *   node scripts/import/rebuild_arc.mjs --allow-failures  # promote even if some games failed
+ *   node scripts/import/rebuild_arc.mjs --strict          # block promotion on any failed game
  *   node scripts/import/rebuild_arc.mjs --no-promote      # build + check, keep active DB
  *   --source <db> / --target <db>                         # defaults: data/arc2.db
  */
@@ -38,12 +38,13 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const schemaPath = join(root, "database", "schema.sql");
 
 function parseArgs(argv) {
-  const args = { yes: false, collect: false, resume: null, allowFailures: false, promote: true, source: null, target: null };
+  const args = { yes: false, collect: false, resume: null, strict: false, promote: true, source: null, target: null };
   for (let index = 2; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--yes") args.yes = true;
     else if (arg === "--collect") args.collect = true;
-    else if (arg === "--allow-failures") args.allowFailures = true;
+    else if (arg === "--strict") args.strict = true;
+    else if (arg === "--allow-failures") args.strict = false; // kept for compatibility (default)
     else if (arg === "--no-promote") args.promote = false;
     else if (arg === "--resume") args.resume = resolve(argv[++index]);
     else if (arg === "--source") args.source = resolve(argv[++index]);
@@ -154,6 +155,9 @@ function qualityReport(candidatePath) {
       imported_games: scalar("SELECT COUNT(DISTINCT game_id) FROM active_reconstructions"),
       review_games: scalar("SELECT COUNT(*) FROM games WHERE status = 'identity_review_required'"),
       failed_games: scalar("SELECT COUNT(*) FROM games WHERE status IN ('boxscore_import_failed','promotion_failed')"),
+      failed_list: database.prepare(`SELECT g.game_id, f.error_type, substr(f.error_message, 1, 160) AS message
+        FROM games g LEFT JOIN failed_imports f ON f.game_id = g.game_id AND f.status = 'pending'
+        WHERE g.status IN ('boxscore_import_failed','promotion_failed') ORDER BY g.game_id`).all(),
       incomplete_team_games: scalar("SELECT COUNT(*) FROM (SELECT game_id FROM team_games GROUP BY game_id HAVING COUNT(*) <> 2)"),
       // The three invariants the 2026-11-28 audit found broken:
       player_games_vs_decision: scalar(`SELECT COUNT(*) FROM player_games pg
@@ -207,7 +211,13 @@ function blockingProblems(report, args) {
   if (accounted !== report.eligible_games) {
     problems.push(`eligible=${report.eligible_games} but imported+review+failed=${accounted} (games silently skipped)`);
   }
-  if (report.failed_games > 0 && !args.allowFailures) problems.push(`failed_games=${report.failed_games} (use --allow-failures to accept)`);
+  // Individual game failures (a source that is no longer served, a
+  // substitution anomaly in one feed) leave that game out and are reported;
+  // they do not block the rest. --strict makes any failure blocking.
+  if (report.failed_games > 0 && args.strict) problems.push(`failed_games=${report.failed_games} (--strict)`);
+  if (report.failed_games > Math.max(10, report.eligible_games * 0.02)) {
+    problems.push(`failed_games=${report.failed_games} exceeds 2% of eligible games; something systemic is wrong`);
+  }
   if (report.imported_games === 0) problems.push("no games were imported");
   return problems;
 }
@@ -221,6 +231,9 @@ function printReport(report) {
   }
   console.log(`invariants: player_games_vs_decision=${report.player_games_vs_decision} events_player_not_in_box_score=${report.events_player_not_in_box_score} player_twice_in_game=${report.player_twice_in_game} lineup_with_duplicate_player=${report.lineup_with_duplicate_player}`);
   console.log(`rows: teams=${report.teams} players=${report.players} player_games=${report.player_games} events=${report.events} lineup_segments=${report.lineup_segments}`);
+  for (const row of report.failed_list ?? []) {
+    console.log(`  failed ${row.game_id}: ${row.error_type ?? "?"} ${row.message ?? ""}`);
+  }
   if (report.review_reasons.length) {
     console.log(`review reasons: ${report.review_reasons.map((row) => `${row.reason_code}=${row.n}`).join(", ")}`);
   }

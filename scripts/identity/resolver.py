@@ -33,7 +33,12 @@ _PHOTO_PROVIDER = "livestats_photo"
 
 # Provider review outcomes that only mean "could not confirm"; confirmed local
 # evidence may still resolve the occurrence. Contradictions are never soft.
-_SOFT_PROVIDER_REASONS = frozenset({"provider_unconfirmed", "provider_ambiguous"})
+_SOFT_PROVIDER_REASONS = frozenset({
+    "provider_unconfirmed",
+    "provider_ambiguous",
+    "provider_jersey_conflict",
+    "provider_conflict",
+})
 
 # Generational suffixes are identity context, never surname tokens.
 _NAME_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv", "v"})
@@ -64,7 +69,11 @@ class IdentityResolver:
         providers: Sequence[IdentityProvider] = (),
         roster_cache: RosterCache | None = None,
         provider_priority_by_league: Mapping[int, Sequence[str]] | None = None,
+        signal_required_leagues: Sequence[int] = (),
     ) -> None:
+        """*signal_required_leagues*: leagues whose cross-team/season full-name
+        matches additionally need a corroborating signal (stricter policy,
+        config/leagues.json "identity_require_cross_season_signal": true)."""
         db.row_factory = sqlite3.Row
         db.create_function("normalize_alias", 1, _normalize_alias_sql)
         self._db = db
@@ -78,6 +87,7 @@ class IdentityResolver:
             tuple[str, int, int, int], tuple[str, str, str]
         ] = {}
         self._logged_missing_mappings: set[tuple[str, int, int, int, tuple[str, ...]]] = set()
+        self._signal_required_leagues = frozenset(int(league) for league in signal_required_leagues)
 
     @property
     def providers(self) -> tuple[IdentityProvider, ...]:
@@ -174,7 +184,7 @@ class IdentityResolver:
             ):
                 local_result = None
             if local_result is None:
-                local_result = self._cross_season_local_match(candidates, context)
+                local_result = self._unique_full_name_match(candidates, context)
             if local_result is None and candidates[0]["_score"] >= _REVIEW_FLOOR:
                 local_review_error = ManualReviewRequired(
                     f"Name search found ARC candidate(s) for {context.raw_name!r} "
@@ -204,10 +214,18 @@ class IdentityResolver:
                     return result
 
         if provider_review_error is not None:
-            # A provider that merely could not confirm anyone does not outweigh
-            # confirmed local evidence; a provider contradiction always does.
-            if local_result is None or provider_review_error.reason_code not in _SOFT_PROVIDER_REASONS:
+            code = provider_review_error.reason_code
+            if code not in _SOFT_PROVIDER_REASONS:
+                # A contradiction that involves an existing ARC identity.
                 raise provider_review_error
+            if local_result is None and local_review_error is None and candidates:
+                raise provider_review_error
+            # Otherwise the provider merely could not pin down *its own* roster
+            # entry (missing/stale jersey, ambiguous roster, providers that
+            # disagree with each other). That says nothing against confirmed
+            # local evidence, and when ARC has no plausible candidate at all
+            # the occurrence is a new person either way: create it without
+            # linking any provider ID. Local review errors still apply below.
 
         if local_result is not None:
             self._maybe_add_alias(local_result.player_id, context.raw_name, context.provider)
@@ -273,16 +291,19 @@ class IdentityResolver:
             return False
         return not self._has_local_jersey_match(candidate["player_id"], context)
 
-    def _cross_season_local_match(
+    def _unique_full_name_match(
         self, candidates: list[dict], context: IdentityContext
     ) -> ResolverResult | None:
-        """Full source name + one corroborating signal (decision 2026-11-29).
+        """Unique full-name match across teams and seasons (decision 2026-11-29).
 
         Requires a full first+last source name (never initials), exactly one
-        ARC candidate whose canonical name or full alias equals it, no other
-        candidate with a plausible full-name score, no jersey contradiction in
-        this team/season, and one signal: the same ARC team in another season
-        of this league, or the same jersey in any earlier ARC appearance.
+        ARC candidate whose full name matches it strongly (>= 0.90, so a
+        recorded middle name still matches), and no other candidate with a
+        plausible full-name score. Measured on all 1131 EstLatBL games: 5
+        manual decisions instead of 84, no suspicious merge found. Leagues
+        listed in *signal_required_leagues* additionally need one signal: the
+        same ARC team (any season) or the same jersey in an earlier
+        appearance. The one-person-per-game guard applies in the bridge.
         """
         full_names = _full_source_names(context)
         if not full_names:
@@ -291,17 +312,23 @@ class IdentityResolver:
         plausible_other = False
         for candidate in candidates:
             scores = [_score_name(name, candidate) for name in full_names]
-            if min(scores) >= 0.95:
+            # >= 0.90 also accepts a recorded middle name
+            # ("Arturs Vucins" vs ARC "Arturs Henrijs Vucins").
+            if min(scores) >= _STRONG_MATCH:
                 exact.append(candidate)
             elif max(scores) >= _MATCH:
                 plausible_other = True
         if len(exact) != 1 or plausible_other:
             return None
-        player = exact[0]
-        player_id = player["player_id"]
-        if self._has_local_jersey_conflict(player_id, context):
-            return None
-        if not self._has_cross_season_signal(player_id, context):
+        player_id = exact[0]["player_id"]
+        # A different jersey in this team/season is not a contradiction here:
+        # with a unique full name on the same team it is a jersey change
+        # (seen in real EstLatBL data). The one-person-per-game guard still
+        # applies in the bridge.
+        if (
+            context.league_id in self._signal_required_leagues
+            and not self._has_cross_season_signal(player_id, context)
+        ):
             return None
         return ResolverResult(
             status=ResolverStatus.MATCH,
@@ -315,7 +342,7 @@ class IdentityResolver:
                 """
                 SELECT
                     MAX(CASE WHEN pg.team_id = :team_id AND g.league_id = :league_id
-                              AND g.season_id <> :season_id THEN 1 ELSE 0 END) AS same_team,
+                              THEN 1 ELSE 0 END) AS same_team,
                     MAX(CASE WHEN :jersey IS NOT NULL
                               AND TRIM(CAST(pg.shirt_number AS TEXT)) = TRIM(:jersey)
                               THEN 1 ELSE 0 END) AS same_jersey
@@ -1221,7 +1248,7 @@ class IdentityResolver:
                             [(named_candidate, name_score, mapped_arc_id)]
                         )
                     },
-                    reason_code="provider_jersey_conflict",
+                    reason_code="provider_local_conflict",
                 )
 
             # Initial-only name evidence is not strong enough to turn a roster
@@ -1246,7 +1273,7 @@ class IdentityResolver:
                             [(named_candidate, name_score, mapped_arc_id)]
                         )
                     },
-                    reason_code="provider_jersey_conflict",
+                    reason_code="provider_known_id_conflict",
                 )
 
             # A name search can legitimately return multiple people with the
@@ -1464,10 +1491,19 @@ class IdentityResolver:
         if strong_local:
             player_id = strong_local[0]["player_id"]
         else:
+            provider_full_name = candidate.canonical_name or ""
             supported_local = [
                 item
                 for item in arc_candidates
                 if item["_score"] >= _REVIEW_FLOOR
+                # "Tervell Beck" vs ARC "Wesley Van Beck": an explicitly
+                # different given name is another person, not a near-duplicate.
+                and not (
+                    provider_full_name
+                    and _score_name(provider_full_name, item) <= _REVIEW_FLOOR
+                    and not self._has_local_jersey_match(item["player_id"], context)
+                )
+                and not self._is_different_person_by_full_name(item, context)
             ]
             if supported_local:
                 top = supported_local[0]

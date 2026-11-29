@@ -25,8 +25,8 @@ What it does:
    `data/arc2.before-rebuild-<time>.db` and replaced by the new one.
 
 Options: `--yes` (no prompt), `--collect` (refresh schedules from the league
-sites first), `--allow-failures` (promote even if some games failed for
-non-identity reasons), `--no-promote` (build and check only),
+sites first), `--strict` (block promotion if any game failed), `--no-promote`
+(build and check only),
 `--resume data/arc2.candidate-<time>.db` (continue an interrupted rebuild).
 
 ### Quality gate
@@ -42,7 +42,7 @@ The candidate is **not** promoted if any of these is non-zero/false:
 | `player_twice_in_game` | one person at most once per game |
 | `lineup_with_duplicate_player` | no lineup contains a player twice |
 | eligible = imported + review + failed | no game silently skipped |
-| `failed_games` | hard failures (unless `--allow-failures`) |
+| `failed_games` | listed; block only with `--strict` or above 2% of games |
 
 Games waiting for an identity decision do **not** block promotion; they are
 listed with their reason codes and imported later (section 3).
@@ -63,9 +63,10 @@ version). The importer exits 1 if any game failed.
 ## 3. Identity review (rare)
 
 The resolver decides automatically when it has evidence. It asks a human only
-when evidence is missing or contradictory. Typical case: a returning player
-with the same full name, but a new team and jersey, and no provider roster
-confirms him.
+when evidence is missing or contradictory. Typical cases: nicknames versus
+full names ("Ej Day" vs "Eric Day"), near-identical spellings ("Ronalds Sulcs"
+vs "Rolands Šulcs"), and initials-only names that ARC cannot place. On the
+1131 EstLatBL games this means about 5 decisions.
 
 ```powershell
 py arc_identity_review_tool/identity_review_app.py --database data/arc2.db
@@ -85,11 +86,11 @@ Reason codes (in the tool, the rebuild report, and `candidate_json.reviews`):
 
 | Code | Meaning |
 |---|---|
-| `name_candidate_unconfirmed` | ARC has a player with this name; no team/season jersey, cross-season or provider evidence |
+| `name_candidate_unconfirmed` | a plausible ARC candidate exists, but the name is not a unique full-name match (initials, nickname, near spelling) and no jersey/provider evidence decides |
 | `duplicate_source_name` | two roster entries share a display name and the feed gives no full names |
 | `duplicate_in_game` | two occurrences in one game resolved to the same person |
 | `external_id_conflict` | a provider ID is already linked to another ARC player |
-| `provider_*` | Basket.ee / API-Sports ambiguity or contradiction |
+| `provider_known_id_conflict`, `provider_local_conflict`, `provider_local_unlinked` | provider evidence contradicts an existing ARC identity |
 | `override_target_*` | a saved decision points to a scope that is missing or ambiguous |
 | `withheld_cascade` | not a question: a new player in a game that has another review |
 
@@ -101,8 +102,9 @@ Full policy: `docs/identity_spec.md`. In order:
 2. Provider/source player ID already linked to an ARC player.
 3. LiveStats headshot key (`livestats_photo`) already linked, if the names agree.
 4. Same team + season + jersey in ARC history.
-5. **Cross-season:** the full source name matches exactly one ARC player, plus
-   one signal: same ARC team in another season, or the same jersey before.
+5. **Unique full name:** the full source name matches exactly one ARC player
+   and nobody else is similar. This also covers transfers and jersey changes.
+   A stricter per-league variant is available in `config/leagues.json`.
 6. Basket.ee (EstLatBL primary) / API-Sports roster with ID or jersey evidence.
 7. Otherwise: no plausible candidate → new player; plausible candidate → review.
 

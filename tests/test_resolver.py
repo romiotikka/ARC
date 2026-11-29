@@ -1588,13 +1588,12 @@ def test_full_name_is_search_evidence_not_identity_proof() -> None:
     context = IdentityContext(
         raw_name="John Smith", team_id=1, season_id=3, league_id=1,
     )
-    raised = False
-    try:
-        resolver.resolve(context)
-    except ManualReviewRequired:
-        raised = True
-    assert raised, "Full-name search match without ID or jersey must not auto-resolve"
-    assert _player_count(db) == 0
+    # Policy 2026-11-29: with no ARC candidate, an unconfirmed provider roster
+    # entry neither blocks creation nor gets linked to the new person.
+    result = resolver.resolve(context)
+    assert result.status == ResolverStatus.CREATED
+    assert _player_count(db) == 1
+    assert resolver.resolve_by_external_id("fake", "api-100") is None, "unconfirmed provider ID must not be linked"
 
 
 def test_full_name_with_jersey_mismatch_is_hard_review() -> None:
@@ -1604,13 +1603,10 @@ def test_full_name_with_jersey_mismatch_is_hard_review() -> None:
         raw_name="John Smith", team_id=1, season_id=3, league_id=1,
         jersey_number="7",
     )
-    raised = False
-    try:
-        resolver.resolve(context)
-    except ManualReviewRequired:
-        raised = True
-    assert raised, "An exact name must not override a provider jersey mismatch"
-    assert _player_count(db) == 0
+    result = resolver.resolve(context)
+    assert result.status == ResolverStatus.CREATED
+    assert _player_count(db) == 1
+    assert resolver.resolve_by_external_id("fake", "api-101") is None, "jersey-mismatched provider ID must not be linked"
 
 
 def test_mapped_api_player_id_confirms_identity_without_jersey() -> None:

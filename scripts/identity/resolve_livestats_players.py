@@ -179,6 +179,7 @@ def main() -> int:
             providers=_configured_providers(),
             roster_cache=RosterCache(),
             provider_priority_by_league=_provider_priorities(basket_config),
+            signal_required_leagues=_signal_required_leagues(),
         )
         _apply_configured_api_sports_mappings(resolver, occurrences)
         _apply_configured_basket_mappings(resolver, occurrences, basket_config)
@@ -231,6 +232,19 @@ def main() -> int:
     return 0
 
 
+def _signal_required_leagues() -> tuple[int, ...]:
+    """Leagues configured with the stricter cross-season identity policy."""
+    path = Path(os.getenv("ARC_LEAGUES_CONFIG") or ROOT_DIR / "config" / "leagues.json")
+    try:
+        leagues = json.loads(path.read_text(encoding="utf-8")).get("leagues", [])
+    except FileNotFoundError:
+        return ()
+    return tuple(
+        int(league["league_id"]) for league in leagues
+        if league.get("identity_require_cross_season_signal") is True
+    )
+
+
 def _review_record(
     occurrence: dict[str, object],
     context: IdentityContext | None,
@@ -250,7 +264,7 @@ def _review_record(
         "league_id": occurrence.get("league_id"),
         "season_id": occurrence.get("season_id"),
         "team_id": occurrence.get("team_id"),
-        "team_code": occurrence.get("provider_team_external_id"),
+        "team_code": occurrence.get("team_scope_code") or occurrence.get("provider_team_external_id"),
         "raw_name": occurrence.get("raw_name"),
         "canonical_name_hint": occurrence.get("canonical_name_hint"),
         "first_name": occurrence.get("first_name"),
@@ -338,7 +352,7 @@ def _apply_identity_override(
     occurrence: dict[str, object],
 ) -> dict[str, object] | None:
     """Apply a rare, scoped human decision for this player-team-season scope."""
-    team_code = _optional_text(occurrence.get("provider_team_external_id"))
+    team_code = _optional_text(occurrence.get("team_scope_code") or occurrence.get("provider_team_external_id"))
     if not team_code:
         return None
     name_key = _occurrence_name_key(occurrence)
@@ -709,12 +723,22 @@ def _apply_configured_api_sports_mappings(
             mapping = (team_id, external_team_id)
 
             if mapping not in applied_teams:
-                resolver.store_team_external_id(
-                    team_id,
-                    "api_sports",
-                    external_team_id,
-                )
                 applied_teams.add(mapping)
+                try:
+                    resolver.store_team_external_id(
+                        team_id,
+                        "api_sports",
+                        external_team_id,
+                    )
+                except (ManualReviewRequired, ProviderError, ValueError) as exc:
+                    # The configured LiveStats code (e.g. KEI) is shared by two
+                    # clubs over time; the API-Sports team already belongs to
+                    # the other one. Skip this provider for this team rather
+                    # than failing the game.
+                    _LOGGER.warning(
+                        "Skipping API-Sports team %s for ARC team %s: %s",
+                        external_team_id, team_id, exc,
+                    )
 
 
 def _team_mapping_section(

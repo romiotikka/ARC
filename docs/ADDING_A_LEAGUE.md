@@ -53,12 +53,26 @@ payload, not on the league. The importer already uses `teamId ?? code`.
 Without provider coverage the resolver still works. It uses ARC history and the
 cross-season rule, and it sends more players to review.
 
-## 4. Things that are already competition-scoped
+## 4. Register the clubs — `config/teams.json`
 
-* LiveStats team codes are stored as `"<league_id>:<code>"` in
-  `team_external_ids`, so `KAL` in two competitions cannot collide. A club that
-  plays in two competitions gets one code per competition on the same ARC team
-  (matched by name the first time).
+LiveStats team names change with sponsors, and codes are reused (EstLatBL:
+`KEI` belonged to two different Keila clubs). Add one entry per club:
+
+```json
+{"key": "keila-kk", "name": "Keila KK", "code": "KEI",
+ "names": [{"name": "Keila KK", "seasons": [20242025, 20252026]}]}
+```
+
+`names` holds every LiveStats spelling (case, accents and spacing are
+ignored). Limit a name to seasons when another club used it in other years.
+`code` is ARC's stable scope code (unique per league). Unregistered teams
+still import (season code, then exact name) and print a warning.
+
+## 5. Things that are already competition-scoped
+
+* LiveStats team codes are stored as `"<league_id>:<season_id>:<code>"` in
+  `team_external_ids` (crosswalk only, never the identity). Registered clubs
+  are stored as `provider='arc_team_registry'`, `"<league_id>:<key>"`.
 * Identity overrides include `league_id`.
 * The cross-season identity rule only uses history from the same league for
   the "same team" signal. Jersey and provider evidence work across leagues.

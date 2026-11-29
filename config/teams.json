@@ -1,0 +1,25 @@
+{
+  "description": "Club registry per ARC league. LiveStats team names and codes are not stable (sponsor renames, codes reused by a different club, e.g. KEI). A LiveStats team is matched by its name (case/accent-insensitive), optionally limited to seasons; code is the stable ARC scope code used for overrides and player_games.provider_team_id. Unregistered teams fall back to the season-scoped LiveStats code, then exact name. See docs/ADDING_A_LEAGUE.md.",
+  "leagues": {
+    "1": [
+      {"key": "vef-riga", "name": "VEF Rīga", "code": "VEF", "names": ["VEF RIGA", "VEF Riga", "VEF Rīga"]},
+      {"key": "bc-kalev", "name": "BC Kalev/Cramo", "code": "KAL", "names": ["BC Kalev/Cramo", "Kalev/Cramo"]},
+      {"key": "tallinna-kalev", "name": "Tallinna Kalev", "code": "TLK", "names": ["Tallinna Kalev", "Tallinna Kalev/Audentes", "Tallinn Kalev/SNABB"]},
+      {"key": "bk-ventspils", "name": "BK Ventspils", "code": "BKV", "names": ["BK Ventspils"]},
+      {"key": "tarvas", "name": "Rakvere Tarvas", "code": "TRV", "names": ["Rakvere Tarvas", "BC Tarvas"]},
+      {"key": "bk-ogre", "name": "BK Ogre", "code": "OGR", "names": ["BK Ogre"]},
+      {"key": "rapla", "name": "Utilitas Rapla", "code": "RAP", "names": ["AVIS UTILITAS RAPLA", "UTILITAS RAPLA"]},
+      {"key": "bk-liepaja", "name": "BK Liepāja", "code": "BKL", "names": ["BK Liepāja"]},
+      {"key": "taltech", "name": "TalTech", "code": "TCH", "names": ["TalTech", "TalTech/OPTIBET", "TalTech/ALEXELA"]},
+      {"key": "valmiera", "name": "Valmiera Glass ViA", "code": "VAL", "names": ["Valmiera Glass ViA"]},
+      {"key": "lu", "name": "Latvijas Universitāte", "code": "LAT", "names": ["Latvijas Universitāte"]},
+      {"key": "tartu", "name": "Tartu Ülikool Maks & Moorits", "code": "TRT", "names": ["Tartu Ülikool Maks & Moorits", "Tartu Ülikool Maks&Moorits"]},
+      {"key": "viimsi", "name": "Viimsi", "code": "VMS", "names": ["KK Viimsi", "KK Viimsi/Sportland", "Viimsi/Sportland", "Viimsi"]},
+      {"key": "parnu", "name": "Pärnu Sadam", "code": "PAR", "names": ["Pärnu Sadam", "Transcom Pärnu"]},
+      {"key": "prometey", "name": "BC Prometey", "code": "BCP", "names": ["BC Prometey"]},
+      {"key": "zelli", "name": "Rīgas Zeļļi", "code": "ZEL", "names": ["Rīgas Zeļļi"]},
+      {"key": "keila-coolbet", "name": "Keila Coolbet", "code": "KCB", "names": ["Keila Coolbet", {"name": "Keila KK", "seasons": [20222023, 20232024]}]},
+      {"key": "keila-kk", "name": "Keila KK", "code": "KEI", "names": [{"name": "Keila KK", "seasons": [20242025, 20252026]}]}
+    ]
+  }
+}

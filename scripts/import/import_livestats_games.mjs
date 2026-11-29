@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { DeadLetterQueue, initializeDatabase, syncIdentityOverrides } from "../lib/estlatbl-utils.mjs";
+import { findRegisteredClub, teamNameKey } from "../lib/leagues.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = join(__dirname, "..", "..");
@@ -246,6 +247,7 @@ function resolveLiveStatsPlayerOccurrences(mapping, data, teamIdsByLiveStatsNumb
         game_id: mapping.game_id,
         provider: "fiba_livestats",
         provider_team_external_id: providerTeamId(sourceTeam),
+        team_scope_code: teamScopeCodes.get(String(teamNumber)) ?? providerTeamId(sourceTeam),
         jersey_number: normalizeText(details.jerseyNumber),
         position: normalizeText(details.position),
         external_player_id: normalizeText(details.externalPlayerId),
@@ -1066,9 +1068,83 @@ function providerTeamId(team) {
   return normalizeText(team.teamId ?? team.code);
 }
 
-function scopedTeamCode(mapping, team) {
+// LiveStats team codes are not stable identities: the same club appears as
+// KAL / Kalev / "BC Kalev/Cramo", and KEI was used by two different Keila
+// clubs. The stored crosswalk key is therefore scoped by league AND season.
+function seasonScopedTeamCode(mapping, team) {
   const code = providerTeamId(team);
-  return code ? `${mapping.league_id}:${code}` : null;
+  return code ? `${mapping.league_id}:${mapping.season_id}:${code}` : null;
+}
+
+// ARC scope code per LiveStats team number for the game being imported:
+// the registered club code, else the LiveStats code. Used by overrides and
+// stored in player_games.provider_team_id.
+const teamScopeCodes = new Map();
+
+/**
+ * Resolve a LiveStats team to an ARC team.
+ * 1. config/teams.json club (by name, optionally season-limited);
+ * 2. the same LiveStats code earlier in this league season;
+ * 3. an existing team with the same (accent/case-folded) name;
+ * 4. a new team.
+ */
+function resolveTeam(database, mapping, team) {
+  const name = normalizeText(team.name);
+  if (!name) throw new Error("Team name is required for ARC team resolution");
+  const club = findRegisteredClub(mapping.league_id, mapping.season_id, name);
+  const seasonCode = seasonScopedTeamCode(mapping, team);
+  const findExternal = (provider, externalId) => database.prepare(
+    "SELECT team_id FROM team_external_ids WHERE provider = ? AND external_team_id = ?",
+  ).get(provider, externalId);
+  let teamId = null;
+  let scopeCode = providerTeamId(team);
+
+  if (club) {
+    scopeCode = club.code;
+    const registryKey = `${mapping.league_id}:${club.key}`;
+    teamId = Number(findExternal("arc_team_registry", registryKey)?.team_id ?? 0) || null;
+    if (teamId === null) {
+      teamId = Number(database.prepare("INSERT INTO teams (canonical_name) VALUES (?)").run(club.name).lastInsertRowid);
+      database.prepare("INSERT INTO team_external_ids (team_id, provider, external_team_id) VALUES (?, 'arc_team_registry', ?)")
+        .run(teamId, registryKey);
+    }
+  } else {
+    if (seasonCode) teamId = Number(findExternal("fiba_livestats", seasonCode)?.team_id ?? 0) || null;
+    if (teamId === null) {
+      const key = teamNameKey(name);
+      const candidates = database.prepare(`
+        SELECT t.team_id, t.canonical_name AS name FROM teams t
+        UNION SELECT ta.team_id, ta.alias_name FROM team_aliases ta
+      `).all();
+      const hit = candidates.find((row) => teamNameKey(row.name) === key);
+      teamId = hit ? Number(hit.team_id) : null;
+    }
+    if (teamId === null) {
+      teamId = Number(database.prepare("INSERT INTO teams (canonical_name) VALUES (?)").run(name).lastInsertRowid);
+      console.warn(`New unregistered team '${name}' (${providerTeamId(team) ?? "no code"}) for league ${mapping.league_id}; consider adding it to config/teams.json`);
+    }
+  }
+
+  if (seasonCode) {
+    const owner = findExternal("fiba_livestats", seasonCode);
+    if (!owner) {
+      database.prepare("INSERT INTO team_external_ids (team_id, provider, external_team_id) VALUES (?, 'fiba_livestats', ?)")
+        .run(teamId, seasonCode);
+    } else if (Number(owner.team_id) !== teamId) {
+      // Seen in real feeds: "Kalev" used for two different clubs in one
+      // season. The registry decides; the code is only a crosswalk hint.
+      console.warn(`LiveStats code ${seasonCode} is also used by ARC team ${owner.team_id}; '${name}' resolved to ${teamId} via ${club ? "config/teams.json" : "name"}`);
+    }
+  }
+  const canonical = database.prepare("SELECT canonical_name FROM teams WHERE team_id = ?").get(teamId)?.canonical_name;
+  if (teamNameKey(canonical) !== teamNameKey(name)) {
+    database.prepare(`
+      INSERT INTO team_aliases (team_id, alias_name, valid_from_season_id, valid_to_season_id, source)
+      SELECT ?, ?, ?, ?, 'fiba_livestats'
+      WHERE NOT EXISTS (SELECT 1 FROM team_aliases WHERE team_id = ? AND alias_name = ?)
+    `).run(teamId, name, mapping.season_id, mapping.season_id, teamId, name);
+  }
+  return { teamId, scopeCode };
 }
 
 // Chronological order matters for identity: earlier seasons create the
@@ -1393,86 +1469,6 @@ function persistSnapshotInterpretation(database, mapping, data, snapshotId, play
     resolverVersion, decisionSetStatus };
 }
 
-function upsertTeam(database, teamName, provider, externalTeamId = null) {
-  const canonicalName = normalizeText(teamName);
-  if (!canonicalName) {
-    throw new Error("Team name is required for ARC team resolution");
-  }
-
-  let teamId = null;
-
-  if (externalTeamId) {
-    const existingByExternalId = database
-      .prepare(
-        `
-        SELECT team_id
-        FROM team_external_ids
-        WHERE provider = ? AND external_team_id = ?
-        `,
-      )
-      .get(provider, String(externalTeamId));
-    if (existingByExternalId) {
-      teamId = Number(existingByExternalId.team_id);
-    }
-  }
-
-  if (teamId === null) {
-    const existingByName = database
-      .prepare(
-        `
-        SELECT t.team_id, t.canonical_name
-        FROM teams t
-        LEFT JOIN team_aliases ta ON ta.team_id = t.team_id
-        WHERE t.canonical_name = ? COLLATE NOCASE
-           OR ta.alias_name = ? COLLATE NOCASE
-        ORDER BY t.team_id
-        LIMIT 1
-        `,
-      )
-      .get(canonicalName, canonicalName);
-    if (existingByName) {
-      teamId = Number(existingByName.team_id);
-    }
-  }
-
-  if (teamId === null) {
-    const insertResult = database
-      .prepare(
-        `
-        INSERT INTO teams (canonical_name)
-        VALUES (?)
-        `,
-      )
-      .run(canonicalName);
-    teamId = Number(insertResult.lastInsertRowid);
-  }
-
-  if (externalTeamId) {
-    database
-      .prepare(
-        `
-        INSERT OR IGNORE INTO team_external_ids (team_id, provider, external_team_id)
-        VALUES (?, ?, ?)
-        `,
-      )
-      .run(teamId, provider, String(externalTeamId));
-  }
-
-  const existing = database.prepare("SELECT canonical_name FROM teams WHERE team_id = ?").get(teamId);
-  if (existing && normalizeText(existing.canonical_name)?.toLowerCase() !== canonicalName.toLowerCase()) {
-    database
-      .prepare(
-        `
-        INSERT OR IGNORE INTO team_aliases (team_id, alias_name, source)
-        VALUES (?, ?, ?)
-        `,
-      )
-      .run(teamId, canonicalName, provider);
-  }
-
-  return teamId;
-}
-
 function importTeamGames(database, gameId, homeTeamId, awayTeamId, homeTeam, awayTeam) {
   const metricFields = {
     period_1_points: "p1_score", period_2_points: "p2_score", period_3_points: "p3_score", period_4_points: "p4_score",
@@ -1543,7 +1539,7 @@ function importPlayerGames(database, gameId, data, teamIdsByLiveStatsNumber, pla
         playerId,
         teamId,
         ...(hasProviderPlayerId ? [player.playerId ?? null] : []),
-        providerTeamId(team),
+        teamScopeCodes.get(String(teamNumber)) ?? providerTeamId(team),
         player.name,
         teamName,
         String(player.shirtNumber ?? ""),
@@ -1647,8 +1643,16 @@ async function importMapping(database, mapping, options = {}) {
   try {
     // LiveStats team codes (e.g. "TRT") are only unique inside one competition,
     // so the persisted crosswalk key is scoped by ARC league.
-    const homeTeamId = upsertTeam(database, homeTeam.name, "fiba_livestats", scopedTeamCode(mapping, homeTeam));
-    const awayTeamId = upsertTeam(database, awayTeam.name, "fiba_livestats", scopedTeamCode(mapping, awayTeam));
+    const home = resolveTeam(database, mapping, homeTeam);
+    const away = resolveTeam(database, mapping, awayTeam);
+    if (home.teamId === away.teamId) {
+      throw new Error(`Missing distinct teams: both sides of ${mapping.game_id} resolved to ARC team ${home.teamId}`);
+    }
+    const homeTeamId = home.teamId;
+    const awayTeamId = away.teamId;
+    teamScopeCodes.clear();
+    teamScopeCodes.set("1", home.scopeCode);
+    teamScopeCodes.set("2", away.scopeCode);
 
     const teamIdsByLiveStatsNumber = new Map([
       ["1", homeTeamId],

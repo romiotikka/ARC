@@ -191,7 +191,7 @@ def resolve_substitution_occurrence(
     team_number = str(event.get("tno") or "")
     roster = team_roster.get(team_number) or {}
     game_teams = connection.execute(
-        "SELECT home_team_id, away_team_id, league_id FROM games WHERE game_id = ?",
+        "SELECT home_team_id, away_team_id, league_id, season_id FROM games WHERE game_id = ?",
         (game_id,),
     ).fetchone()
     if game_teams is None:
@@ -199,16 +199,9 @@ def resolve_substitution_occurrence(
     expected_team = normalize_text(game_teams[0 if team_number == "1" else 1]) if team_number in {"1", "2"} else None
     if expected_team is None or expected_team != str(team_id):
         raise LineupTransitionError(FAILURE_PLAYER_IDENTITY_CONFLICT, f"{FAILURE_PLAYER_IDENTITY_CONFLICT}: provider team number {team_number!r} does not map to game team {team_id}")
-    source_team_code = normalize_text(roster.get("teamId") or roster.get("code"))
-    if source_team_code:
-        # LiveStats team codes are stored per competition: "<league_id>:<code>".
-        provider_team_id = f"{game_teams[2]}:{source_team_code}"
-        mapped_team = connection.execute(
-            "SELECT team_id FROM team_external_ids WHERE provider = 'fiba_livestats' AND external_team_id = ?",
-            (provider_team_id,),
-        ).fetchone()
-        if mapped_team is not None and str(mapped_team[0]) != str(team_id):
-            raise LineupTransitionError(FAILURE_PLAYER_IDENTITY_CONFLICT, f"{FAILURE_PLAYER_IDENTITY_CONFLICT}: provider team ID {provider_team_id!r} belongs to another ARC team")
+    # Team identity is resolved by the importer (config/teams.json, then the
+    # season-scoped LiveStats code). Codes are reused by other clubs, so they
+    # are not re-checked here; the importer verifies the two sides differ.
     players = roster.get("pl") or {}
     roster_items = list(players.items())
     provider_id = normalize_text(event.get("playerId"))

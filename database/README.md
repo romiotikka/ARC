@@ -29,9 +29,11 @@ small audit header.
 
 * `game_id` = `<league_key>_<provider_game_id>`; `league_id` / `season_id` /
   `team_id` / `player_id` are ARC integers, never provider IDs.
-* LiveStats team codes are stored in `team_external_ids` as
-  `provider='fiba_livestats'`, `external_team_id='<league_id>:<code>'`.
-  `player_games.provider_team_id` keeps the raw code of that game.
+* Teams: `config/teams.json` clubs are stored in `team_external_ids` as
+  `provider='arc_team_registry'`, `'<league_id>:<club key>'`. LiveStats codes are
+  a crosswalk hint only, as `provider='fiba_livestats'`,
+  `'<league_id>:<season_id>:<code>'`. `player_games.provider_team_id` is the
+  club's stable scope code (the registry code, else the LiveStats code).
 * `events.period` is the LiveStats period number. `events.period_type` is
   `REGULAR` or `OVERTIME`. LiveStats restarts the counter at 1 in overtime, so
   use both columns (OT1 = period 1 + OVERTIME).

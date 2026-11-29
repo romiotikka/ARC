@@ -571,16 +571,25 @@ Evidence, strongest first:
    proves nothing. A photo linked to a differently named player is ignored,
    never merged or reviewed.
 4. Same ARC team + season + jersey in promoted history.
-5. **Cross-season rule:** the occurrence has a full first + last source name
-   (not initials). Exactly one ARC candidate's canonical name, or a full alias,
-   equals it. No other candidate has a plausible full-name score. There is no
-   jersey contradiction in this team/season. And there is one signal: the same
-   ARC team in another season of this league, or the same jersey in any
-   earlier appearance.
+5. **Unique full-name rule:** the occurrence has a full first + last source
+   name (not initials). Exactly one ARC candidate's full name matches it
+   strongly (>= 0.90, so a recorded middle name still matches), and no other
+   candidate has a plausible full-name score. This links players across
+   teams, seasons and jersey changes. Measured on all 1131 EstLatBL games:
+   5 manual decisions instead of 84, and no suspicious merge was found. A
+   league can opt into the stricter variant
+   (`identity_require_cross_season_signal: true` in `config/leagues.json`),
+   which additionally requires the same ARC team (any season) or the same
+   jersey in an earlier appearance.
 6. Provider roster evidence (Basket.ee first for EstLatBL, then API-Sports): a
-   unique jersey match or a mapped provider ID. A provider that merely cannot
-   confirm does not override confirmed local evidence. A provider that
-   contradicts it sends the occurrence to review.
+   unique jersey match or a mapped provider ID. Provider uncertainty (no
+   confirming jersey, an ambiguous roster, a stale API-Sports jersey,
+   providers disagreeing with each other) never blocks: it does not override
+   confirmed local evidence, and with no plausible ARC candidate the
+   occurrence becomes a new player with no provider ID linked. A provider
+   that contradicts an existing ARC identity (an ID already linked elsewhere,
+   a known ID with a conflicting jersey, provider vs. local evidence) sends
+   the occurrence to review.
 
 Name rules:
 
