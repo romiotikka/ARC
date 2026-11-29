@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -40,6 +41,9 @@ function parseArgs(argv) {
       args.recent = true;
     } else if (arg === "--recent-count") {
       args.recentCount = Number(argv[index + 1]);
+      index += 1;
+    } else if (arg === "--html-dir") {
+      args.htmlDir = argv[index + 1];
       index += 1;
     }
   }
@@ -177,9 +181,39 @@ function upsertGameMapping(database, season, providerGameId, matchId, status = "
     .run(LEAGUE_ID, season.seasonId, String(providerGameId), jsonUrl, String(matchId));
 }
 
-async function collectSeason(database, season) {
+// estlatbl.com sits behind a Cloudflare Turnstile browser check, so a script
+// gets the check page instead of the results. With --html-dir the results
+// pages are read from files saved in a browser (Ctrl+S), named
+// tulemused_<setSid>.html, e.g. tulemused_2026.html for 2025-26.
+function readSavedResultsPage(htmlDir, season) {
+  const path = join(htmlDir, `tulemused_${season.setSid}.html`);
+  if (!existsSync(path)) return null;
+  return readFileSync(path, "utf8");
+}
+
+function assertNotBrowserCheck(html, source) {
+  if (/challenges\.cloudflare\.com\/turnstile|<title>\s*Turvakontroll/i.test(html)) {
+    throw new Error(
+      `${source} returned the estlatbl.com browser check (Cloudflare Turnstile), not the results page. ` +
+      "Open the results page in a browser, save it with Ctrl+S as tulemused_<setSid>.html and run with --html-dir <folder>.",
+    );
+  }
+}
+
+async function collectSeason(database, season, options = {}) {
   const seasonUrl = `https://www.estlatbl.com/et/tulemused?setSid=${season.setSid}`;
-  const html = await fetchText(seasonUrl);
+  let html;
+  if (options.htmlDir) {
+    html = readSavedResultsPage(options.htmlDir, season);
+    if (html === null) {
+      console.warn(`skip season=${season.label}: no saved page tulemused_${season.setSid}.html in ${options.htmlDir}`);
+      return null;
+    }
+    assertNotBrowserCheck(html, `tulemused_${season.setSid}.html`);
+  } else {
+    html = await fetchText(seasonUrl);
+    assertNotBrowserCheck(html, seasonUrl);
+  }
   const { records, issues, discovered, flaggedRows, notPlayedRecords = [] } = parseEstlatblResultsPage(html);
 
   let matched = 0;
@@ -231,6 +265,13 @@ async function collectSeason(database, season) {
     }
 
     let matchId = existingMapping.status === "matched" ? existingMapping.matchId : null;
+    if (!matchId && options.htmlDir) {
+      // Saved pages only: the per-game live-stats page is behind the same check.
+      missing += 1;
+      skipped += 1;
+      console.warn(`skip ${arcGameId}: not mapped to LiveStats yet (live-stats lookup needs the site)`);
+      continue;
+    }
     if (!matchId) {
       const liveStatsUrl = `https://www.estlatbl.com/et/tulemused/${gameId}/live-stats`;
       try {
@@ -370,8 +411,9 @@ try {
     database.exec("BEGIN;");
 
     try {
-      const result = await collectSeason(database, season);
+      const result = await collectSeason(database, season, { htmlDir: args.htmlDir });
       database.exec("COMMIT;");
+      if (result === null) continue;
       for (const key of Object.keys(totals)) totals[key] += result[key];
       console.log(
         `${result.season}: discovered_games=${result.resultRecords}, mappings=${result.matched}, ` +

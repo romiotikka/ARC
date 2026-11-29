@@ -1,5 +1,5 @@
 {
-  "description": "ARC competition registry. One entry per competition. league_id is ARC's internal integer; league_key is the source/provider key and the prefix of ARC game_ids (<league_key>_<provider_game_id>). See docs/ADDING_A_LEAGUE.md. identity_require_cross_season_signal: true makes cross-team/season full-name matches also require a signal (same ARC team or same jersey before); default false (unique full name suffices).",
+  "description": "ARC competition registry. One entry per competition. league_id is ARC's internal integer; league_key is the source/provider key and the prefix of ARC game_ids (<league_key>_<provider_game_id>). See docs/ADDING_A_LEAGUE.md. identity_require_cross_season_signal: true makes cross-team/season full-name matches also require a signal (same ARC team or same jersey before); default false (unique full name suffices). timezone: IANA zone of the league's game days (used to turn LiveStats Last-Modified into game_date).",
   "leagues": [
     {
       "league_id": 1,
@@ -20,7 +20,8 @@
         20242025,
         20252026
       ],
-      "identity_require_cross_season_signal": false
+      "identity_require_cross_season_signal": false,
+      "timezone": "Europe/Tallinn"
     }
   ]
 }
