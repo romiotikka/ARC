@@ -1778,6 +1778,10 @@ function promoteCandidate(importRunId) {
 
   const output = {};
   for (const line of (reconstructor.stdout ?? "").split(/\r?\n/)) {
+    if (line.startsWith("lineup_repair=")) {
+      console.warn(`Lineup repair (LiveStats substitution anomaly): ${line.slice("lineup_repair=".length)}`);
+      continue;
+    }
     const separatorIndex = line.indexOf("=");
     if (separatorIndex === -1) continue;
     output[line.slice(0, separatorIndex)] = line.slice(separatorIndex + 1);

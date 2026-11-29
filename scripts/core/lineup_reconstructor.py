@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parents[2]
 DATABASE_PATH = ROOT_DIR / "data" / "arc2.db"
 FETCH_TIMEOUT_SECONDS = 30
-RECONSTRUCTION_ALGORITHM_VERSION = "lineup-reconstructor-phase2-v1"
+RECONSTRUCTION_ALGORITHM_VERSION = "lineup-reconstructor-phase2-v2"
 
 FAILURE_INVALID_SIZE = "INVALID_SIZE"
 FAILURE_DUPLICATE_PLAYER = "DUPLICATE_PLAYER"
@@ -1280,6 +1280,149 @@ def apply_substitution_batch(
     if validate_size and len(before) != 5:
         raise fail(FAILURE_INVALID_SIZE, f"lineup before batch has {len(before)} players")
 
+    try:
+        return _apply_batch_strict(before, ordered_substitutions, fail, validate_size, allowed_players, team_label)
+    except LineupTransitionError as exc:
+        if not validate_size or exc.code not in {FAILURE_IN_PLAYER_ALREADY_PRESENT, FAILURE_OUT_PLAYER_NOT_PRESENT}:
+            raise
+        repaired = _repair_substitution_batch(before, ordered_substitutions, allowed_players)
+        if repaired is None:
+            raise
+        after, dropped = repaired
+        SUBSTITUTION_REPAIRS.append({
+            "game_id": game_id,
+            "team": team_label,
+            "period": period,
+            "clock": clock,
+            "actions": batch_actions,
+            "original_error": exc.code,
+            "ignored": dropped,
+        })
+        return after
+
+
+# Repairs applied to LiveStats substitution batches during the current run. The
+# feed sometimes keeps a stale copy of a corrected substitution (same out/in pair
+# entered twice) or records a player in and straight back out in one stoppage.
+# Such batches are applied as a net change; everything ignored is recorded here.
+SUBSTITUTION_REPAIRS: list[dict] = []
+
+
+def _repair_substitution_batch(
+    before: set[str],
+    substitutions: list[dict],
+    allowed_players: set[str] | None,
+) -> tuple[set[str], list[dict]] | None:
+    """Apply the net, internally consistent part of a contradictory batch.
+
+    1. A player both subbed in and out in the same stoppage cancels out.
+    2. Of what is left, an "out" of a player who is not on the floor and an
+       "in" of a player who already is are already reflected in the lineup.
+    The repair is accepted only if it yields exactly five distinct players of
+    this team; otherwise the original error stands.
+    """
+    ins: list[str] = []
+    outs: list[str] = []
+    for event in substitutions:
+        player_id = normalize_text(event.get("player_id"))
+        direction = (normalize_text(event.get("subType")) or "").lower()
+        if not player_id or direction not in {"in", "out"}:
+            return None
+        (ins if direction == "in" else outs).append(player_id)
+    for player_id in set(ins) & set(outs):
+        # In and out in one stoppage cancel only when they balance exactly;
+        # anything else (out, out, in) has no unambiguous net meaning.
+        if ins.count(player_id) != outs.count(player_id):
+            return None
+        ins = [value for value in ins if value != player_id]
+        outs = [value for value in outs if value != player_id]
+    ins = list(dict.fromkeys(ins))
+    outs = list(dict.fromkeys(outs))
+    valid_outs = {player_id for player_id in outs if player_id in before}
+    valid_ins = {player_id for player_id in ins if player_id not in before}
+    stale_outs = [player_id for player_id in outs if player_id not in valid_outs]
+    stale_ins = [player_id for player_id in ins if player_id not in valid_ins]
+    # A substitution already reflected in the lineup shows up as a matched
+    # pair: its "out" player is already off and its "in" player already on.
+    if len(stale_outs) != len(stale_ins):
+        return None
+    after = (set(before) - valid_outs) | valid_ins
+    if len(after) != 5:
+        return None
+    if allowed_players is not None and not after.issubset(allowed_players):
+        return None
+    dropped = [
+        {"action": int(event["actionNumber"]),
+         "direction": (normalize_text(event.get("subType")) or "").lower(),
+         "player_id": normalize_text(event.get("player_id"))}
+        for event in substitutions
+        if not (
+            ((normalize_text(event.get("subType")) or "").lower() == "out" and normalize_text(event.get("player_id")) in valid_outs)
+            or ((normalize_text(event.get("subType")) or "").lower() == "in" and normalize_text(event.get("player_id")) in valid_ins)
+        )
+    ]
+    return after, dropped
+
+
+def _consistent_part(before: set[str], substitutions: list[dict]) -> set[str]:
+    """Lineup after applying only the substitutions that are possible."""
+    after = set(before)
+    for event in substitutions:
+        player_id = normalize_text(event.get("player_id"))
+        direction = (normalize_text(event.get("subType")) or "").lower()
+        if direction == "out" and player_id in after:
+            after.discard(player_id)
+        elif direction == "in" and player_id and player_id not in after:
+            after.add(player_id)
+    return after
+
+
+def infer_lineup_from_activity(
+    partial: set[str],
+    future: list[tuple[str, str, str]],
+    allowed_players: set[str] | None,
+) -> set[str] | None:
+    """Fix a 4- or 6-player lineup with the players' own later actions.
+
+    ``future`` is the rest of the period for this team as (kind, player_id,
+    direction) tuples, kind being "sub" or "play". A player is proven on the
+    floor by a play or an "out" substitution before any "in"; proven off it by
+    an "in" substitution first. Only one player may be added or removed, and
+    the earliest proof wins.
+    """
+    first_reference: dict[str, str] = {}
+    order: list[str] = []
+    for kind, player_id, direction in future:
+        if not player_id or player_id in first_reference:
+            continue
+        first_reference[player_id] = "off" if kind == "sub" and direction == "in" else "on"
+        order.append(player_id)
+    if len(partial) == 5:
+        # The possible part of the batch already gives five players; accept it
+        # only if no later action contradicts it.
+        for player_id in order:
+            on_floor = player_id in partial
+            if on_floor != (first_reference[player_id] == "on"):
+                if allowed_players is not None and player_id not in allowed_players:
+                    continue
+                return None
+        return set(partial)
+    if len(partial) == 4:
+        for player_id in order:
+            if player_id not in partial and first_reference[player_id] == "on":
+                if allowed_players is not None and player_id not in allowed_players:
+                    continue
+                return partial | {player_id}
+        return None
+    if len(partial) == 6:
+        for player_id in order:
+            if player_id in partial and first_reference[player_id] == "off":
+                return partial - {player_id}
+        return None
+    return None
+
+
+def _apply_batch_strict(before, ordered_substitutions, fail, validate_size, allowed_players, team_label) -> set[str]:
     after = set(before)
     for event in ordered_substitutions:
         sub_type = (normalize_text(event.get("subType")) or "").lower()
@@ -1322,6 +1465,36 @@ def apply_substitution_batch(
     if validate_size and len(after) != 5:
         raise fail(FAILURE_INVALID_SIZE, f"lineup after batch has {len(after)} players")
     return after
+
+
+def team_future_activity(
+    events_in_period: list[tuple[int, dict]],
+    team_number: str,
+    after_source_index: int,
+    activity_players: dict[int, str],
+) -> list[tuple[str, str, str]]:
+    """This team's events after a source index as (kind, player_id, direction)."""
+    found = False
+    future: list[tuple[str, str, str]] = []
+    for index, event in events_in_period:
+        if not found:
+            found = index == after_source_index
+            continue
+        if normalize_text(event.get("tno")) != team_number:
+            continue
+        try:
+            action_number = int(event.get("actionNumber"))
+        except (TypeError, ValueError):
+            continue
+        player_id = activity_players.get(action_number)
+        if not player_id:
+            continue
+        action_type = (normalize_text(event.get("actionType")) or "").lower()
+        if action_type == "substitution":
+            future.append(("sub", player_id, (normalize_text(event.get("subType")) or "").lower()))
+        elif action_type not in {"timeout", "game", "period"}:
+            future.append(("play", player_id, ""))
+    return future
 
 
 def find_next_incoming_before_resume(
@@ -1575,6 +1748,7 @@ def process_game(
     segment_cache_before = dict(lineup_segment_cache)
     savepoint = "arc_lineup_reconstruction"
     connection.execute(f"SAVEPOINT {savepoint}")
+    SUBSTITUTION_REPAIRS.clear()
     try:
         result = _process_game(
             connection,
@@ -1586,6 +1760,11 @@ def process_game(
         if "normalization_id" in game_row.keys() and game_row["normalization_id"] is not None:
             _persist_reconstruction_run(connection, game_row)
         connection.execute(f"RELEASE SAVEPOINT {savepoint}")
+        for repair in SUBSTITUTION_REPAIRS:
+            # One line per repaired LiveStats substitution batch; the importer
+            # echoes these so every interpreted source anomaly stays visible.
+            print("lineup_repair=" + json.dumps(repair, ensure_ascii=False, sort_keys=True))
+        result["lineup_repairs"] = len(SUBSTITUTION_REPAIRS)
         return result
     except BaseException:
         connection.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
@@ -1763,6 +1942,14 @@ def _process_game(
             allowed_players=allowed_players_by_team[team_id],
         )
 
+    activity_players = {
+        int(row[0]): str(row[1])
+        for row in connection.execute(
+            "SELECT action_number, player_id FROM events WHERE game_id = ? AND player_id IS NOT NULL",
+            (game_row["game_id"],),
+        )
+    }
+
     lineups_created = 0
     segments_created = 0
 
@@ -1932,6 +2119,63 @@ def _process_game(
                     middle_index += 1
                     continue
                 except LineupTransitionError as exc:
+                    if exc.code in {FAILURE_IN_PLAYER_ALREADY_PRESENT, FAILURE_OUT_PLAYER_NOT_PRESENT} and middle_index + 1 < len(middle_groups):
+                        # A back-dated correction: the statistician entered this
+                        # batch after the next one but gave it an earlier clock.
+                        # Entry (action number) order is then the real order.
+                        next_group = middle_groups[middle_index + 1]
+                        if min(item["actionNumber"] for item in next_group) < min(group_action_numbers):
+                            try:
+                                swapped = apply_batch(set(lineup), next_group, team_id, team_label, period, next_group[0]["clock"])
+                                swapped = apply_batch(swapped, group, team_id, team_label, period, next_group[0]["clock"])
+                            except LineupTransitionError:
+                                swapped = None
+                            if swapped is not None:
+                                SUBSTITUTION_REPAIRS.append({
+                                    "game_id": str(game_row["game_id"]),
+                                    "team": team_label,
+                                    "period": period,
+                                    "clock": group_clock,
+                                    "actions": group_action_numbers + [item["actionNumber"] for item in next_group],
+                                    "original_error": exc.code,
+                                    "reordered_by_action_number": True,
+                                })
+                                lineup = swapped
+                                current_segment_start_clock = next_group[0]["clock"]
+                                current_segment_start_action_number = max(next_group[-1]["actionNumber"], group[-1]["actionNumber"])
+                                middle_index += 2
+                                continue
+                    if exc.code in {FAILURE_IN_PLAYER_ALREADY_PRESENT, FAILURE_OUT_PLAYER_NOT_PRESENT}:
+                        if _consistent_part(set(lineup), group) == set(lineup):
+                            # Nothing in the batch is possible; that is not a
+                            # substitution we can interpret.
+                            raise
+                        inferred = infer_lineup_from_activity(
+                            _consistent_part(set(lineup), group),
+                            team_future_activity(
+                                [item for later in sorted(period_events) if later >= period for item in period_events[later]],
+                                team_number,
+                                group[-1]["index"],
+                                activity_players,
+                            ),
+                            allowed_players_by_team[team_id],
+                        )
+                        if inferred is None:
+                            raise
+                        SUBSTITUTION_REPAIRS.append({
+                            "game_id": str(game_row["game_id"]),
+                            "team": team_label,
+                            "period": period,
+                            "clock": group_clock,
+                            "actions": group_action_numbers,
+                            "original_error": exc.code,
+                            "inferred_from_activity": sorted(inferred ^ _consistent_part(set(lineup), group), key=natural_player_sort_key),
+                        })
+                        lineup = inferred
+                        current_segment_start_clock = group_clock
+                        current_segment_start_action_number = group[-1]["actionNumber"]
+                        middle_index += 1
+                        continue
                     if exc.code != FAILURE_INVALID_SIZE:
                         raise
 

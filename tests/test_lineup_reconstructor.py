@@ -861,6 +861,42 @@ class LineupReconstructorTests(unittest.TestCase):
         self.assertEqual(result, {"1", "4", "5", "6", "7"})
         self.assertEqual(lineup, {"1", "2", "3", "4", "5"})
 
+    def _sub(self, action: int, direction: str, player: str) -> dict:
+        return {"actionNumber": action, "index": action, "subType": direction, "player_id": player}
+
+    def test_stale_copy_of_an_applied_substitution_is_ignored(self) -> None:
+        """LiveStats kept the old copy of a corrected sub: out player off, in player on."""
+        reconstructor.SUBSTITUTION_REPAIRS.clear()
+        lineup = {"1", "2", "3", "4", "6"}
+        batch = [self._sub(417, "out", "5"), self._sub(418, "in", "6")]
+        self.assertEqual(apply_substitution_batch(lineup, batch, "away", 2, "01:40:00"), lineup)
+        self.assertEqual(len(reconstructor.SUBSTITUTION_REPAIRS), 1)
+        self.assertEqual(reconstructor.SUBSTITUTION_REPAIRS[0]["original_error"], "OUT_PLAYER_NOT_PRESENT")
+
+    def test_in_and_straight_back_out_nets_to_the_real_change(self) -> None:
+        lineup = {"68", "70", "73", "76", "205"}
+        batch = [self._sub(617, "in", "67"), self._sub(618, "out", "73"), self._sub(619, "in", "205"), self._sub(623, "out", "205")]
+        self.assertEqual(apply_substitution_batch(lineup, batch, "away", 3, "00:30:00"), {"67", "68", "70", "76", "205"})
+
+    def test_unbalanced_stale_substitution_is_not_guessed(self) -> None:
+        lineup = {"1", "2", "3", "4", "5"}
+        batch = [self._sub(10, "out", "1"), self._sub(11, "out", "9"), self._sub(12, "in", "7")]
+        with self.assertRaises(LineupTransitionError):
+            apply_substitution_batch(lineup, batch, "home", 1, "05:00:00")
+
+    def test_activity_adds_the_player_who_plays_next(self) -> None:
+        future = [("play", "2", ""), ("sub", "8", "in"), ("play", "7", "")]
+        self.assertEqual(reconstructor.infer_lineup_from_activity({"1", "2", "3", "4"}, future, None), {"1", "2", "3", "4", "7"})
+
+    def test_activity_removes_the_player_who_subs_in_next(self) -> None:
+        future = [("play", "1", ""), ("sub", "6", "in")]
+        self.assertEqual(reconstructor.infer_lineup_from_activity({"1", "2", "3", "4", "5", "6"}, future, None), {"1", "2", "3", "4", "5"})
+
+    def test_activity_rejects_a_five_contradicted_by_later_play(self) -> None:
+        future = [("play", "9", "")]
+        self.assertIsNone(reconstructor.infer_lineup_from_activity({"1", "2", "3", "4", "5"}, future, None))
+        self.assertIsNone(reconstructor.infer_lineup_from_activity({"1", "2", "3", "4"}, [("sub", "9", "in")], None))
+
     def test_four_and_six_player_batches_fail_without_mutating_previous_state(self) -> None:
         cases = (
             ([{"actionNumber": 1, "index": 1, "subType": "out", "player_id": "1"}], "4 players"),
