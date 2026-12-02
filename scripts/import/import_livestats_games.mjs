@@ -1,3 +1,4 @@
+import { slimEventMetadata } from "../lib/event_metadata.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -786,37 +787,7 @@ function nextPossessionTeamId(actionType, subType, success, teamId, opponentTeam
 }
 
 function eventMetadata(action, identityStatus = null) {
-  const mappedKeys = new Set([
-    "actionNumber",
-    "period",
-    "clock",
-    "actionType",
-    "success",
-    "subType",
-    "x",
-    "y",
-    "coordX",
-    "coordY",
-    "locX",
-    "locY",
-    "shotX",
-    "shotY",
-    "shotLocationX",
-    "shotLocationY",
-  ]);
-
-  const metadata = {};
-  for (const [key, value] of Object.entries(action ?? {}).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))) {
-    if (mappedKeys.has(key)) {
-      continue;
-    }
-
-    metadata[key] = value;
-  }
-
-  if (identityStatus) metadata.arcIdentityResolution = identityStatus;
-
-  return Object.keys(metadata).length > 0 ? JSON.stringify(metadata) : null;
+  return slimEventMetadata(action, identityStatus);
 }
 
 function importEvents(database, gameId, data, teamIdsByLiveStatsNumber, playerResolver, sourceContext) {

@@ -883,14 +883,10 @@ CREATE INDEX IF NOT EXISTS idx_player_aliases_alias_name
 CREATE INDEX IF NOT EXISTS idx_players_identity_status
     ON players (identity_status);
 
-CREATE INDEX IF NOT EXISTS idx_events_game
-    ON events (game_id);
-
-CREATE INDEX IF NOT EXISTS idx_events_action_number
-    ON events (game_id, action_number);
-
-CREATE INDEX IF NOT EXISTS idx_events_player
-    ON events (game_id, player_id);
+-- (game_id) and (game_id, action_number) lookups use the UNIQUE (game_id,
+-- action_number) constraint index; a player's events across games use this one.
+CREATE INDEX IF NOT EXISTS idx_events_player_game
+    ON events (player_id, game_id);
 
 CREATE INDEX IF NOT EXISTS idx_events_team
     ON events (game_id, team_id);

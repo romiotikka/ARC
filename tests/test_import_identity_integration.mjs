@@ -361,16 +361,17 @@ try {
   for (const [index, expected] of [[0, { pno: "216", shirtNumber: "1", player: "A. Lippasaar", tno: "1" }], [1, { playerId: "live-125", shirtNumber: "13", player: "A. Lippasaar", tno: "1" }]]) {
     const metadata = JSON.parse(occurrenceEvents[index].metadata_json);
     for (const [field, value] of Object.entries(expected)) assert.equal(metadata[field], value);
-    assert.deepEqual(metadata.arcIdentityResolution, { primary: "resolved", secondary: "not_applicable" });
+    // A clean identity resolution is not stored; only problems are.
+    assert.equal(metadata.arcIdentityResolution, undefined);
   }
   const conflictingMetadata = JSON.parse(occurrenceEvents[2].metadata_json);
   assert.equal(conflictingMetadata.playerId, "live-125");
   assert.equal(conflictingMetadata.shirtNumber, "1");
   assert.deepEqual(conflictingMetadata.arcIdentityResolution, { primary: "conflict", secondary: "not_applicable" });
   const collisionMetadata = JSON.parse(occurrenceEvents[3].metadata_json);
-  assert.deepEqual(collisionMetadata.arcIdentityResolution, { primary: "resolved", secondary: "not_applicable" });
+  assert.equal(collisionMetadata.arcIdentityResolution, undefined);
   const independentSecondaryMetadata = JSON.parse(occurrenceEvents[4].metadata_json);
-  assert.deepEqual(independentSecondaryMetadata.arcIdentityResolution, { primary: "resolved", secondary: "resolved" });
+  assert.equal(independentSecondaryMetadata.arcIdentityResolution, undefined);
   occurrenceResult.close();
 
   const endToEndSetup = new DatabaseSync(databasePath);
@@ -443,7 +444,7 @@ try {
   try {
     const lippasaarEventIds = endToEndResult.prepare("SELECT action_number,player_id,metadata_json FROM events WHERE game_id=? AND action_number BETWEEN 3 AND 6 ORDER BY action_number").all("game-lippasaar-e2e");
     assert.deepEqual(lippasaarEventIds.map((row) => row.player_id), [216,216,125,125]);
-    assert.ok(lippasaarEventIds.every((row) => JSON.parse(row.metadata_json).arcIdentityResolution.primary === "resolved"));
+    assert.ok(lippasaarEventIds.every((row) => JSON.parse(row.metadata_json).arcIdentityResolution === undefined));
     assert.ok(
       endToEndResult.prepare("SELECT COUNT(*) AS count FROM lineup_segments WHERE game_id=?").get("game-lippasaar-e2e").count > 0,
       `${JSON.stringify(endToEndResult.prepare("SELECT error_type,error_message FROM failed_imports WHERE game_id=?").all("game-lippasaar-e2e"))}\n${JSON.stringify(endToEndResult.prepare("SELECT player_id,player_name,shirt_number,starter FROM player_games WHERE game_id=?").all("game-lippasaar-e2e"))}\n${endToEndImport.stdout}\n${endToEndImport.stderr}`,
