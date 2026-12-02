@@ -1621,6 +1621,45 @@ def prepare_team_substitutions(
     return substitutions
 
 
+def cancel_out_then_back_in(substitutions: list[dict], game_id: str, team_label: str) -> list[dict]:
+    """Drop an "out X" whose very next substitution of the team is "in X".
+
+    With nobody else entering in between, the team would play with four, so the
+    feed recorded a mistaken exit and its correction (seen: an "out" entered at
+    the wrong clock and the player put back half a minute later). Both events
+    are dropped and recorded as a repair.
+    """
+    kept: list[dict] = []
+    index = 0
+    while index < len(substitutions):
+        current = substitutions[index]
+        following = substitutions[index + 1] if index + 1 < len(substitutions) else None
+        if (
+            following is not None
+            and current.get("subType") == "out"
+            and following.get("subType") == "in"
+            and current.get("player_id")
+            and current.get("player_id") == following.get("player_id")
+        ):
+            SUBSTITUTION_REPAIRS.append({
+                "game_id": game_id,
+                "team": team_label,
+                "period": current.get("period"),
+                "clock": current.get("clock"),
+                "actions": [current["actionNumber"], following["actionNumber"]],
+                "original_error": "OUT_THEN_BACK_IN_WITHOUT_REPLACEMENT",
+                "ignored": [
+                    {"action": current["actionNumber"], "direction": "out", "player_id": current["player_id"]},
+                    {"action": following["actionNumber"], "direction": "in", "player_id": following["player_id"]},
+                ],
+            })
+            index += 2
+            continue
+        kept.append(current)
+        index += 1
+    return kept
+
+
 def group_substitutions_by_batch(substitutions: list[dict]) -> list[list[dict]]:
     """Group same-team substitutions sharing one logical-period clock stoppage."""
     if not substitutions:
@@ -1972,6 +2011,7 @@ def _process_game(
                 team_ids[team_number],
                 game_data.get("tm") or {},
             )
+            team_substitutions = cancel_out_then_back_in(team_substitutions, str(game_row["game_id"]), team_label)
             grouped_substitutions = group_substitutions_by_batch(team_substitutions)
 
             period_start_key = clock_group_key(period_start_clock)
@@ -2197,7 +2237,38 @@ def _process_game(
                         team_number,
                         group[-1]["index"],
                     )
-                    if not next_incoming_action:
+
+                    involved_action_numbers = list(group_action_numbers)
+                    lineup_after_add_set = set(lineup_after_remove_set)
+                    resolved = False
+                    remaining_middle_groups = middle_groups[middle_index + 1 :]
+                    tail_groups = list(remaining_middle_groups) + list(end_groups)
+                    consume_index = 0
+
+                    try:
+                        while consume_index < len(tail_groups):
+                            deferred_group = tail_groups[consume_index]
+                            deferred_action_numbers = [substitution["actionNumber"] for substitution in deferred_group]
+                            lineup_after_add_set = apply_batch(
+                                lineup_after_add_set,
+                                deferred_group,
+                                team_id,
+                                team_label,
+                                period,
+                                deferred_group[0]["clock"],
+                                validate_size=False,
+                            )
+                            involved_action_numbers.extend(deferred_action_numbers)
+
+                            if next_incoming_action in deferred_action_numbers and len(lineup_after_add_set) == 5:
+                                resolved = True
+                                break
+
+                            consume_index += 1
+                    except LineupTransitionError:
+                        resolved = False
+
+                    if not resolved:
                         # No incoming substitution to complete the batch before
                         # play resumes: let the players' next actions decide.
                         inferred = infer_lineup_from_activity(
@@ -2226,36 +2297,6 @@ def _process_game(
                         current_segment_start_action_number = group[-1]["actionNumber"]
                         middle_index += 1
                         continue
-
-                    involved_action_numbers = list(group_action_numbers)
-                    lineup_after_add_set = set(lineup_after_remove_set)
-                    resolved = False
-                    remaining_middle_groups = middle_groups[middle_index + 1 :]
-                    tail_groups = list(remaining_middle_groups) + list(end_groups)
-                    consume_index = 0
-
-                    while consume_index < len(tail_groups):
-                        deferred_group = tail_groups[consume_index]
-                        deferred_action_numbers = [substitution["actionNumber"] for substitution in deferred_group]
-                        lineup_after_add_set = apply_batch(
-                            lineup_after_add_set,
-                            deferred_group,
-                            team_id,
-                            team_label,
-                            period,
-                            deferred_group[0]["clock"],
-                            validate_size=False,
-                        )
-                        involved_action_numbers.extend(deferred_action_numbers)
-
-                        if next_incoming_action in deferred_action_numbers and len(lineup_after_add_set) == 5:
-                            resolved = True
-                            break
-
-                        consume_index += 1
-
-                    if not resolved:
-                        raise
 
                     print("DEFERRED_VALIDATION")
                     print(f"game_id={game_row['game_id']}")

@@ -1140,6 +1140,7 @@ function resolveTeam(database, mapping, team) {
 
 // Chronological order matters for identity: earlier seasons create the
 // identities and the jersey/team history that later seasons are matched against.
+const SOURCE_UNAVAILABLE_AFTER_RETRIES = 3;
 const CHRONOLOGICAL_ORDER = "ORDER BY s.season_id, COALESCE(g.game_date, ''), s.provider_game_id";
 
 function selectMappings(database, args) {
@@ -1155,7 +1156,7 @@ function selectMappings(database, args) {
     return database.prepare(`
       SELECT s.* FROM source_livestats_games s
       LEFT JOIN games g ON g.game_id = s.game_id
-      WHERE COALESCE(g.status, '') NOT IN ('scheduled', 'not_played')
+      WHERE COALESCE(g.status, '') NOT IN ('scheduled', 'not_played', 'source_unavailable')
       ${CHRONOLOGICAL_ORDER}
     `).all();
   }
@@ -1179,7 +1180,7 @@ function selectMappings(database, args) {
     SELECT s.* FROM source_livestats_games s
     LEFT JOIN games g ON g.game_id = s.game_id
     WHERE NOT EXISTS (SELECT 1 FROM team_games tg WHERE tg.game_id = s.game_id)
-      AND COALESCE(g.status, '') NOT IN ('scheduled', 'not_played')
+      AND COALESCE(g.status, '') NOT IN ('scheduled', 'not_played', 'source_unavailable')
     ${CHRONOLOGICAL_ORDER}
   `;
   if (args.limit === null) return database.prepare(baseQuery).all();
@@ -1912,11 +1913,19 @@ function promoteCandidate(importRunId) {
           error.identityReviews?.length || identityError ? "player_occurrence" : null,
           error.identityReviews?.map((review) => review.key).join(",") || null,
         );
-        database.prepare("UPDATE games SET status = ? WHERE game_id = ?").run(
-          errorType === "identity_review" ? "identity_review_required" : "boxscore_import_failed",
-          mapping.game_id,
-        );
-        const label = errorType === "identity_review" ? "Review" : "Failed";
+        // LiveStats answers 403/404 for a game it no longer serves. After a few
+        // tries the game is parked as source_unavailable so it stops counting
+        // as a failure; --match-id still retries it explicitly.
+        const retries = Number(database.prepare(
+          "SELECT MAX(retry_count) AS n FROM failed_imports WHERE game_id = ?",
+        ).get(mapping.game_id)?.n ?? 0);
+        const sourceGone = errorType === "network_error" && /LiveStats request failed: (403|404)\b/.test(error.message) && retries >= SOURCE_UNAVAILABLE_AFTER_RETRIES;
+        const failedStatus = errorType === "identity_review"
+          ? "identity_review_required"
+          : sourceGone ? "source_unavailable" : "boxscore_import_failed";
+        database.prepare("UPDATE games SET status = ? WHERE game_id = ?").run(failedStatus, mapping.game_id);
+        if (sourceGone) console.warn(`${mapping.game_id}: LiveStats keeps refusing the source (${retries + 1} tries); marked source_unavailable`);
+        const label = errorType === "identity_review" ? "Review" : sourceGone ? "Unavailable" : "Failed";
         console.error(`${label} ${mapping.game_id} (${mapping.match_id}): ${error.message}`);
         continue;
       }

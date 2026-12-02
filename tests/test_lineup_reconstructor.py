@@ -884,6 +884,21 @@ class LineupReconstructorTests(unittest.TestCase):
         with self.assertRaises(LineupTransitionError):
             apply_substitution_batch(lineup, batch, "home", 1, "05:00:00")
 
+    def test_out_then_back_in_without_replacement_cancels(self) -> None:
+        """estlatbl_2027212018: 'out Kohs' entered at 7:52, Kohs back in at 7:16, nobody else moved."""
+        reconstructor.SUBSTITUTION_REPAIRS.clear()
+        subs = [
+            {**self._sub(526, "out", "661"), "period": 4, "clock": "07:52:00"},
+            {**self._sub(530, "in", "32"), "period": 4, "clock": "07:52:00"},
+            {**self._sub(540, "out", "69"), "period": 4, "clock": "07:52:00"},
+            {**self._sub(541, "in", "69"), "period": 4, "clock": "07:16:00"},
+            {**self._sub(563, "out", "69"), "period": 4, "clock": "06:22:00"},
+            {**self._sub(564, "in", "5"), "period": 4, "clock": "06:22:00"},
+        ]
+        kept = reconstructor.cancel_out_then_back_in(subs, "g", "away")
+        self.assertEqual([item["actionNumber"] for item in kept], [526, 530, 563, 564])
+        self.assertEqual(reconstructor.SUBSTITUTION_REPAIRS[0]["actions"], [540, 541])
+
     def test_activity_adds_the_player_who_plays_next(self) -> None:
         future = [("play", "2", ""), ("sub", "8", "in"), ("play", "7", "")]
         self.assertEqual(reconstructor.infer_lineup_from_activity({"1", "2", "3", "4"}, future, None), {"1", "2", "3", "4", "7"})

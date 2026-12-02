@@ -44,7 +44,7 @@ def main() -> None:
                SUM(g.status IN ('boxscore_import_failed','promotion_failed')) AS failed
         FROM source_livestats_games s JOIN games g USING (game_id)
         LEFT JOIN active_reconstructions a ON a.game_id = s.game_id
-        WHERE COALESCE(g.status,'') NOT IN ('scheduled','not_played')
+        WHERE COALESCE(g.status,'') NOT IN ('scheduled','not_played','source_unavailable')
         GROUP BY s.season_id ORDER BY s.season_id""")
     report["counts"] = rows(con, """SELECT
         (SELECT COUNT(*) FROM players) AS players, (SELECT COUNT(*) FROM teams) AS teams,

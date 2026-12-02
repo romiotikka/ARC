@@ -108,7 +108,7 @@ function createCandidate(sourcePath, candidatePath, leagues) {
         overrides: {
           home_team_id: "NULL",
           away_team_id: "NULL",
-          status: "CASE WHEN status IN ('scheduled', 'not_played') THEN status ELSE 'scheduled_or_import_pending' END",
+          status: "CASE WHEN status IN ('scheduled', 'not_played', 'source_unavailable') THEN status ELSE 'scheduled_or_import_pending' END",
         },
       }),
       source_livestats_games: copyTable(database, "source_livestats_games"),
@@ -151,7 +151,7 @@ function qualityReport(candidatePath) {
       integrity: database.prepare("PRAGMA integrity_check").get().integrity_check,
       foreign_key_violations: database.prepare("PRAGMA foreign_key_check").all().length,
       eligible_games: scalar(`SELECT COUNT(*) FROM source_livestats_games s JOIN games g USING (game_id)
-        WHERE COALESCE(g.status,'') NOT IN ('scheduled','not_played')`),
+        WHERE COALESCE(g.status,'') NOT IN ('scheduled','not_played','source_unavailable')`),
       imported_games: scalar("SELECT COUNT(DISTINCT game_id) FROM active_reconstructions"),
       review_games: scalar("SELECT COUNT(*) FROM games WHERE status = 'identity_review_required'"),
       failed_games: scalar("SELECT COUNT(*) FROM games WHERE status IN ('boxscore_import_failed','promotion_failed')"),
@@ -184,7 +184,7 @@ function qualityReport(candidatePath) {
              SUM(CASE WHEN g.status IN ('boxscore_import_failed','promotion_failed') THEN 1 ELSE 0 END) AS failed
       FROM source_livestats_games s JOIN games g USING (game_id)
       LEFT JOIN active_reconstructions a ON a.game_id = s.game_id
-      WHERE COALESCE(g.status,'') NOT IN ('scheduled','not_played')
+      WHERE COALESCE(g.status,'') NOT IN ('scheduled','not_played','source_unavailable')
       GROUP BY s.season_id ORDER BY s.season_id
     `).all();
     report.review_reasons = database.prepare(`
@@ -276,7 +276,7 @@ async function main() {
       const database = new DatabaseSync(candidatePath, { readOnly: true });
       try {
         return Number(database.prepare(`SELECT COUNT(*) AS n FROM source_livestats_games s JOIN games g USING (game_id)
-          WHERE COALESCE(g.status,'') NOT IN ('scheduled','not_played')
+          WHERE COALESCE(g.status,'') NOT IN ('scheduled','not_played','source_unavailable')
             AND NOT EXISTS (SELECT 1 FROM source_game_snapshots p WHERE p.game_id = s.game_id)`).get().n);
       } finally { database.close(); }
     })();
