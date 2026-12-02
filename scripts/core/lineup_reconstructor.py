@@ -2190,16 +2190,42 @@ def _process_game(
                         validate_size=False,
                     )
 
-                    if len(lineup_after_remove_set) != 4:
-                        raise
+                    deferrable = len(lineup_after_remove_set) == 4
 
-                    next_incoming_action = find_next_incoming_before_resume(
+                    next_incoming_action = deferrable and find_next_incoming_before_resume(
                         events_in_period,
                         team_number,
                         group[-1]["index"],
                     )
-                    if next_incoming_action is None:
-                        raise
+                    if not next_incoming_action:
+                        # No incoming substitution to complete the batch before
+                        # play resumes: let the players' next actions decide.
+                        inferred = infer_lineup_from_activity(
+                            set(lineup_after_remove_set),
+                            team_future_activity(
+                                [item for later in sorted(period_events) if later >= period for item in period_events[later]],
+                                team_number,
+                                group[-1]["index"],
+                                activity_players,
+                            ),
+                            allowed_players_by_team[team_id],
+                        )
+                        if inferred is None or len(inferred) != 5:
+                            raise
+                        SUBSTITUTION_REPAIRS.append({
+                            "game_id": str(game_row["game_id"]),
+                            "team": team_label,
+                            "period": period,
+                            "clock": group_clock,
+                            "actions": group_action_numbers,
+                            "original_error": exc.code,
+                            "inferred_from_activity": sorted(inferred ^ set(lineup_after_remove_set), key=natural_player_sort_key),
+                        })
+                        lineup = inferred
+                        current_segment_start_clock = group_clock
+                        current_segment_start_action_number = group[-1]["actionNumber"]
+                        middle_index += 1
+                        continue
 
                     involved_action_numbers = list(group_action_numbers)
                     lineup_after_add_set = set(lineup_after_remove_set)

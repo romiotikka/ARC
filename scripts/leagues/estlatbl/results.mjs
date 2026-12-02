@@ -41,7 +41,10 @@ function innerByClass(fragment, tagName, className) {
 
 function gameIdFromClick(attributes) {
   const click = attribute(attributes, "onclick") ?? "";
-  const match = click.match(/doRedirectGame\(\s*(['"])https:\/\/www\.estlatbl\.com\/et\/tulemused\/(\d+)\/#c\1\s*\)/i);
+  // estlatbl.com: /et/tulemused/<id>/#c ; basket.ee (same Basket CMS, no
+  // browser check): /et/ajakava-ja-tulemused?gid=<id>
+  const match = click.match(/doRedirectGame\(\s*(['"])https:\/\/www\.estlatbl\.com\/et\/tulemused\/(\d+)\/#c\1\s*\)/i)
+    ?? click.match(/doRedirectGame\(\s*(['"])https:\/\/www\.basket\.ee\/et\/ajakava-ja-tulemused\?gid=(\d+)\1\s*\)/i);
   return match?.[2] ?? null;
 }
 

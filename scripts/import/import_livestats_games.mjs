@@ -16,7 +16,9 @@ const identityPython = process.env.ARC_PYTHON ?? process.env.PYTHON ?? "python";
 
 function parseArgs(argv) {
   const args = {
-    limit: 1,
+    // Default: every game not promoted yet (new, failed or waiting for review).
+    // --limit <n> caps it; --all is kept as an explicit synonym.
+    limit: null,
     matchId: null,
     eventsOnly: false,
     recaptureSource: false,
@@ -1075,7 +1077,25 @@ function resolveTeam(database, mapping, team) {
     const registryKey = `${mapping.league_id}:${club.key}`;
     teamId = Number(findExternal("arc_team_registry", registryKey)?.team_id ?? 0) || null;
     if (teamId === null) {
-      teamId = Number(database.prepare("INSERT INTO teams (canonical_name) VALUES (?)").run(club.name).lastInsertRowid);
+      // A club added to config/teams.json after its games were imported: adopt
+      // the existing unregistered team (same LiveStats season code, else same
+      // name) instead of creating a second one.
+      const unregistered = (row) => row && !database.prepare(
+        "SELECT 1 FROM team_external_ids WHERE team_id = ? AND provider = 'arc_team_registry'",
+      ).get(row.team_id);
+      const byCode = seasonCode ? findExternal("fiba_livestats", seasonCode) : null;
+      if (unregistered(byCode)) teamId = Number(byCode.team_id);
+      if (teamId === null) {
+        const key = teamNameKey(name);
+        const byName = database.prepare(`
+          SELECT t.team_id, t.canonical_name AS name FROM teams t
+          UNION SELECT ta.team_id, ta.alias_name FROM team_aliases ta
+        `).all().find((row) => teamNameKey(row.name) === key);
+        if (unregistered(byName)) teamId = Number(byName.team_id);
+      }
+      if (teamId === null) {
+        teamId = Number(database.prepare("INSERT INTO teams (canonical_name) VALUES (?)").run(club.name).lastInsertRowid);
+      }
       database.prepare("INSERT INTO team_external_ids (team_id, provider, external_team_id) VALUES (?, 'arc_team_registry', ?)")
         .run(teamId, registryKey);
     }

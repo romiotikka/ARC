@@ -14,6 +14,7 @@ const LEAGUE_KEY = "estlatbl";
 const LEAGUE_ID = 1;
 
 const DEFAULT_SEASONS = [
+  { setSid: 2027, seasonId: 20262027, label: "2026-27", startYear: 2026, endYear: 2027 },
   { setSid: 2026, seasonId: 20252026, label: "2025-26", startYear: 2025, endYear: 2026 },
   { setSid: 2025, seasonId: 20242025, label: "2024-25", startYear: 2024, endYear: 2025 },
   { setSid: 2024, seasonId: 20232024, label: "2023-24", startYear: 2023, endYear: 2024 },
@@ -41,6 +42,9 @@ function parseArgs(argv) {
       args.recent = true;
     } else if (arg === "--recent-count") {
       args.recentCount = Number(argv[index + 1]);
+      index += 1;
+    } else if (arg === "--source") {
+      args.source = argv[index + 1];
       index += 1;
     } else if (arg === "--html-dir") {
       args.htmlDir = argv[index + 1];
@@ -74,7 +78,55 @@ async function fetchText(url) {
 }
 
 function parseMatchId(html) {
-  return html.match(/matchId=(\d+)/)?.[1] ?? null;
+  // estlatbl.com live-stats page embeds ?matchId=<id>; basket.ee game page links
+  // http://www.fibalivestats.com/u/<ORG>/<id>/index_et_EE.html
+  return html.match(/matchId=(\d+)/)?.[1]
+    ?? html.match(/fibalivestats\.com\/u\/[A-Za-z0-9]+\/(\d+)\//)?.[1]
+    ?? null;
+}
+
+// basket.ee serves the same Basket CMS results tables and game pages as
+// estlatbl.com, without the Cloudflare browser check. chid=g23 is the
+// Estonian-Latvian League; sid is the same season number as setSid.
+const BASKET_EE = "https://www.basket.ee/et/ajakava-ja-tulemused";
+const BASKET_EE_COMPETITION = "g23";
+const BASKET_EE_MAX_PAGES = 20;
+
+async function loadBasketEeSeason(season) {
+  const merged = { records: [], notPlayedRecords: [], issues: [], discovered: 0, flaggedRows: 0 };
+  const seen = new Set();
+  for (const action of ["results", "schedule"]) {
+    for (let page = 0; page < BASKET_EE_MAX_PAGES; page += 1) {
+      const url = `${BASKET_EE}?action=${action}&sid=${season.setSid}&chid=${BASKET_EE_COMPETITION}&page=${page}`;
+      const html = await fetchText(url);
+      assertNotBrowserCheck(html, url);
+      let parsed;
+      try {
+        parsed = parseEstlatblResultsPage(html);
+      } catch {
+        break; // no table: past the last page
+      }
+      let added = 0;
+      for (const key of ["records", "notPlayedRecords"]) {
+        for (const record of parsed[key]) {
+          if (seen.has(record.providerGameId)) continue;
+          seen.add(record.providerGameId);
+          if (!String(record.providerGameId).startsWith(`${season.setSid}212`)) {
+            console.warn(`skip provider_game=${record.providerGameId}: not an EstLatBL id for season ${season.label}`);
+            continue;
+          }
+          merged[key].push(record);
+          added += 1;
+        }
+      }
+      merged.issues.push(...parsed.issues);
+      merged.discovered += parsed.discovered;
+      merged.flaggedRows += parsed.flaggedRows;
+      if (added === 0) break;
+      await sleep(200);
+    }
+  }
+  return merged;
 }
 
 function upsertLeague(database) {
@@ -210,11 +262,13 @@ async function collectSeason(database, season, options = {}) {
       return null;
     }
     assertNotBrowserCheck(html, `tulemused_${season.setSid}.html`);
-  } else {
+  } else if (options.source === "estlatbl") {
     html = await fetchText(seasonUrl);
     assertNotBrowserCheck(html, seasonUrl);
   }
-  const { records, issues, discovered, flaggedRows, notPlayedRecords = [] } = parseEstlatblResultsPage(html);
+  const { records, issues, discovered, flaggedRows, notPlayedRecords = [] } = html !== undefined
+    ? parseEstlatblResultsPage(html)
+    : await loadBasketEeSeason(season);
 
   let matched = 0;
   let missing = 0;
@@ -273,7 +327,9 @@ async function collectSeason(database, season, options = {}) {
       continue;
     }
     if (!matchId) {
-      const liveStatsUrl = `https://www.estlatbl.com/et/tulemused/${gameId}/live-stats`;
+      const liveStatsUrl = options.source === "estlatbl"
+        ? `https://www.estlatbl.com/et/tulemused/${gameId}/live-stats`
+        : `${BASKET_EE}?gid=${gameId}`;
       try {
         const liveStatsHtml = await fetchText(liveStatsUrl);
         matchId = parseMatchId(liveStatsHtml);
@@ -284,6 +340,13 @@ async function collectSeason(database, season, options = {}) {
         console.error(`error ${arcGameId}: live_stats_lookup_failed: ${error.message}`);
         continue;
       }
+    }
+
+    if (!result.completed && !matchId) {
+      // Future game: the LiveStats link appears on the game page closer to tip-off.
+      skipped += 1;
+      scheduled += 1;
+      continue;
     }
 
     if (!result.completed) {
@@ -411,7 +474,7 @@ try {
     database.exec("BEGIN;");
 
     try {
-      const result = await collectSeason(database, season, { htmlDir: args.htmlDir });
+      const result = await collectSeason(database, season, { htmlDir: args.htmlDir, source: args.source ?? "basket" });
       database.exec("COMMIT;");
       if (result === null) continue;
       for (const key of Object.keys(totals)) totals[key] += result[key];
