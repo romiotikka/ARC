@@ -273,6 +273,23 @@
       "target_jersey_number": null,
       "note": null,
       "created_at": "2026-12-03T15:44:13+00:00"
+    },
+    {
+      "override_id": "d8f65d5dc0dd",
+      "provider": "fiba_livestats",
+      "league_id": 1,
+      "season_id": 20262027,
+      "team_code": "KCB",
+      "source_name_key": "jordanamariontillmonn",
+      "jersey_number": null,
+      "decision": "same_as",
+      "target_league_id": 1,
+      "target_season_id": 20262027,
+      "target_team_code": "ZEL",
+      "target_name_key": "jordanamariontillmon",
+      "target_jersey_number": null,
+      "note": null,
+      "created_at": "2026-12-03T20:21:55+00:00"
     }
   ]
 }
