@@ -107,18 +107,25 @@ async function loadBasketEeSeason(season) {
         break; // no table: past the last page
       }
       let added = 0;
+      let foreign = 0;
       for (const key of ["records", "notPlayedRecords"]) {
         for (const record of parsed[key]) {
           if (seen.has(record.providerGameId)) continue;
           seen.add(record.providerGameId);
           if (!String(record.providerGameId).startsWith(`${season.setSid}212`)) {
-            console.warn(`skip provider_game=${record.providerGameId}: not an EstLatBL id for season ${season.label}`);
+            foreign += 1;
             continue;
           }
           merged[key].push(record);
           added += 1;
         }
       }
+      if (foreign > 0 && added === 0 && page === 0) {
+        // basket.ee lists only the current season; it ignores sid for past ones.
+        console.warn(`season ${season.label}: basket.ee returned ${foreign} games of another season (sid=${season.setSid} not served); nothing to collect`);
+        break;
+      }
+      if (foreign > 0) console.warn(`season ${season.label}: ignored ${foreign} non-EstLatBL game id(s) on ${action} page ${page}`);
       merged.issues.push(...parsed.issues);
       merged.discovered += parsed.discovered;
       merged.flaggedRows += parsed.flaggedRows;

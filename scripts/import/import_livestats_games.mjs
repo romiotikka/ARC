@@ -49,6 +49,10 @@ function parseArgs(argv) {
     } else if (arg === "--reprocess-all") {
       args.reprocessAll = true;
       args.limit = null;
+    } else if (arg === "--season") {
+      // Restricts --reprocess-all to one season, e.g. --season 20262027.
+      args.season = Number(argv[index + 1]);
+      index += 1;
     } else if (arg === "--retry-reviews") {
       args.retryReviews = true;
       args.limit = null;
@@ -1157,8 +1161,9 @@ function selectMappings(database, args) {
       SELECT s.* FROM source_livestats_games s
       LEFT JOIN games g ON g.game_id = s.game_id
       WHERE COALESCE(g.status, '') NOT IN ('scheduled', 'not_played', 'source_unavailable')
+        AND (? IS NULL OR s.season_id = ?)
       ${CHRONOLOGICAL_ORDER}
-    `).all();
+    `).all(args.season ?? null, args.season ?? null);
   }
 
   if (args.retryReviews) {

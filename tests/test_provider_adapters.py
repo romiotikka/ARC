@@ -704,6 +704,7 @@ class ProviderAdapterTests(unittest.TestCase):
                         "20232024": "2023",
                         "20242025": "2024",
                         "20252026": "2025",
+                        "20262027": "2026",
                     },
                 )
                 self.assertEqual(config["teams"]["1"]["VEF"], "1663")

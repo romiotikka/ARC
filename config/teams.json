@@ -152,6 +152,7 @@
         "code": "KCB",
         "names": [
           "Keila Coolbet",
+          "Keila Basket",
           {
             "name": "Keila KK",
             "seasons": [
@@ -170,20 +171,7 @@
             "name": "Keila KK",
             "seasons": [
               20242025,
-              20252026
-            ]
-          },
-          "Keila Basket"
-        ]
-      },
-      {
-        "key": "keila-kk-2026",
-        "name": "Keila KK (2026-)",
-        "code": "KKK",
-        "names": [
-          {
-            "name": "Keila KK",
-            "seasons": [
+              20252026,
               20262027
             ]
           }
