@@ -943,3 +943,555 @@ CREATE INDEX IF NOT EXISTS idx_failed_imports_failed_at
 
 CREATE INDEX IF NOT EXISTS idx_failed_imports_retry_count
     ON failed_imports (retry_count);
+
+-- ---------------------------------------------------------------------------
+-- Analytics layer: possessions (derived; rebuilt by scripts/analytics/build_possessions.py)
+-- ---------------------------------------------------------------------------
+
+-- One row per offensive possession. A possession ends when the other team
+-- gains the ball: made field goal (after an and-one free throw), last made
+-- free throw of a trip, defensive rebound, turnover, or end of period.
+-- An offensive rebound continues the same possession.
+CREATE TABLE IF NOT EXISTS possessions (
+    possession_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id TEXT NOT NULL,
+    period INTEGER NOT NULL,                 -- logical period: 1-4, OT1 = 5, OT2 = 6, ...
+    possession_number INTEGER NOT NULL,      -- 1..n within the game
+    offense_team_id INTEGER NOT NULL,
+    defense_team_id INTEGER NOT NULL,
+    start_action_number INTEGER,             -- event that gave the offense the ball
+    end_action_number INTEGER,               -- last event of the possession
+    start_clock TEXT,
+    end_clock TEXT,
+    duration_seconds REAL,
+    start_type TEXT NOT NULL,                -- period_start, opp_made_fg, opp_made_ft, def_rebound, steal, dead_ball_turnover, jumpball, other
+    end_type TEXT NOT NULL,                  -- made_fg, made_ft, def_rebound, turnover, period_end
+    points INTEGER NOT NULL DEFAULT 0,       -- scored by the offense
+    defense_points INTEGER NOT NULL DEFAULT 0, -- scored by the defense during it (technical free throws)
+    fga INTEGER NOT NULL DEFAULT 0,
+    fg3a INTEGER NOT NULL DEFAULT 0,
+    fta INTEGER NOT NULL DEFAULT 0,
+    oreb INTEGER NOT NULL DEFAULT 0,
+    turnovers INTEGER NOT NULL DEFAULT 0,
+    offense_score_start INTEGER NOT NULL,
+    defense_score_start INTEGER NOT NULL,
+    is_garbage_time INTEGER NOT NULL DEFAULT 0, -- last 2:00 of the final period with a margin of 25+ at the start
+    FOREIGN KEY (game_id) REFERENCES games(game_id),
+    FOREIGN KEY (offense_team_id) REFERENCES teams(team_id),
+    FOREIGN KEY (defense_team_id) REFERENCES teams(team_id),
+    UNIQUE (game_id, possession_number)
+);
+
+-- A possession split wherever either team's five changes (usually between free
+-- throws). Points are credited to the fives on the floor when they were scored;
+-- the possession itself is counted once, for the fives on the floor at its end
+-- (ends_possession = 1).
+CREATE TABLE IF NOT EXISTS possession_segments (
+    possession_segment_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    possession_id INTEGER NOT NULL,
+    segment_number INTEGER NOT NULL,
+    offense_lineup_id INTEGER,
+    defense_lineup_id INTEGER,
+    start_action_number INTEGER,
+    end_action_number INTEGER,
+    points INTEGER NOT NULL DEFAULT 0,
+    defense_points INTEGER NOT NULL DEFAULT 0,
+    ends_possession INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (possession_id) REFERENCES possessions(possession_id) ON DELETE CASCADE,
+    FOREIGN KEY (offense_lineup_id) REFERENCES lineups(lineup_id),
+    FOREIGN KEY (defense_lineup_id) REFERENCES lineups(lineup_id),
+    UNIQUE (possession_id, segment_number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_possessions_game
+    ON possessions (game_id);
+
+CREATE INDEX IF NOT EXISTS idx_possessions_offense
+    ON possessions (offense_team_id, game_id);
+
+CREATE INDEX IF NOT EXISTS idx_possessions_defense
+    ON possessions (defense_team_id, game_id);
+
+CREATE INDEX IF NOT EXISTS idx_possession_segments_possession
+    ON possession_segments (possession_id);
+
+CREATE INDEX IF NOT EXISTS idx_possession_segments_offense_lineup
+    ON possession_segments (offense_lineup_id);
+
+CREATE INDEX IF NOT EXISTS idx_possession_segments_defense_lineup
+    ON possession_segments (defense_lineup_id);
+
+-- Field-goal attempts with location and context (scripts/analytics/build_shot_tags.py)
+CREATE TABLE IF NOT EXISTS shot_tags (
+    event_id INTEGER PRIMARY KEY,
+    game_id TEXT NOT NULL,
+    action_number INTEGER NOT NULL,
+    possession_id INTEGER,
+    team_id INTEGER NOT NULL,
+    player_id INTEGER,
+    period INTEGER NOT NULL,                  -- logical period (OT1 = 5)
+    clock TEXT,
+    shot_type TEXT NOT NULL,                  -- 2pt / 3pt (official)
+    shot_subtype TEXT,                        -- LiveStats move: layup, jumpshot, ...
+    made INTEGER NOT NULL,
+    points INTEGER NOT NULL,
+    distance_m REAL,                          -- to the nearest basket, 28 x 15 m court
+    zone TEXT,                                -- rim, paint, midrange, corner3, above_break3
+    seconds_into_possession REAL,
+    is_transition INTEGER NOT NULL DEFAULT 0, -- live-ball start (def. rebound / steal) and shot within 8 s
+    is_second_chance INTEGER NOT NULL DEFAULT 0,
+    is_putback INTEGER NOT NULL DEFAULT 0,    -- own offensive rebound within 3 s before the shot
+    is_assisted INTEGER NOT NULL DEFAULT 0,
+    assist_player_id INTEGER,
+    is_blocked INTEGER NOT NULL DEFAULT 0,
+    block_player_id INTEGER,
+    is_clutch INTEGER NOT NULL DEFAULT 0,     -- last 5:00 of 4th/OT, margin <= 5 before the shot
+    is_garbage_time INTEGER NOT NULL DEFAULT 0,
+    margin_before INTEGER,                    -- shooter's team minus opponent, before the shot
+    ls_fastbreak INTEGER NOT NULL DEFAULT 0,  -- LiveStats qualifier, for comparison
+    ls_second_chance INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (event_id) REFERENCES events(event_id),
+    FOREIGN KEY (game_id) REFERENCES games(game_id),
+    FOREIGN KEY (possession_id) REFERENCES possessions(possession_id),
+    FOREIGN KEY (team_id) REFERENCES teams(team_id),
+    FOREIGN KEY (player_id) REFERENCES players(player_id),
+    FOREIGN KEY (assist_player_id) REFERENCES players(player_id),
+    FOREIGN KEY (block_player_id) REFERENCES players(player_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_shot_tags_player ON shot_tags (player_id, game_id);
+CREATE INDEX IF NOT EXISTS idx_shot_tags_team ON shot_tags (team_id, game_id);
+CREATE INDEX IF NOT EXISTS idx_shot_tags_possession ON shot_tags (possession_id);
+
+
+-- Base stats engine (scripts/analytics/build_player_stats.py)
+-- One row per player per game: box score, time and possessions on the floor, and
+-- team/opponent events while on the floor (denominators of the rate stats).
+CREATE TABLE IF NOT EXISTS player_game_stats (
+    game_id TEXT NOT NULL,
+    player_id INTEGER NOT NULL,
+    team_id INTEGER NOT NULL,
+    opponent_team_id INTEGER,
+    league_id INTEGER NOT NULL,
+    season_id INTEGER NOT NULL,
+    starter INTEGER,
+    seconds_box INTEGER,                      -- minutes from the box score
+    seconds_on INTEGER NOT NULL DEFAULT 0,    -- from lineup_segments
+    pts INTEGER NOT NULL DEFAULT 0,
+    fgm INTEGER NOT NULL DEFAULT 0,
+    fga INTEGER NOT NULL DEFAULT 0,
+    fg3m INTEGER NOT NULL DEFAULT 0,
+    fg3a INTEGER NOT NULL DEFAULT 0,
+    ftm INTEGER NOT NULL DEFAULT 0,
+    fta INTEGER NOT NULL DEFAULT 0,
+    oreb INTEGER NOT NULL DEFAULT 0,
+    dreb INTEGER NOT NULL DEFAULT 0,
+    ast INTEGER NOT NULL DEFAULT 0,
+    stl INTEGER NOT NULL DEFAULT 0,
+    blk INTEGER NOT NULL DEFAULT 0,
+    tov INTEGER NOT NULL DEFAULT 0,
+    pf INTEGER NOT NULL DEFAULT 0,
+    pfd INTEGER NOT NULL DEFAULT 0,
+    blka INTEGER NOT NULL DEFAULT 0,
+    off_poss INTEGER NOT NULL DEFAULT 0,
+    def_poss INTEGER NOT NULL DEFAULT 0,
+    garbage_off_poss INTEGER NOT NULL DEFAULT 0,
+    garbage_def_poss INTEGER NOT NULL DEFAULT 0,
+    team_pts_on INTEGER NOT NULL DEFAULT 0,
+    opp_pts_on INTEGER NOT NULL DEFAULT 0,
+    team_fgm_on INTEGER NOT NULL DEFAULT 0,
+    team_fga_on INTEGER NOT NULL DEFAULT 0,
+    team_fg3a_on INTEGER NOT NULL DEFAULT 0,
+    team_fta_on INTEGER NOT NULL DEFAULT 0,
+    team_tov_on INTEGER NOT NULL DEFAULT 0,
+    team_oreb_on INTEGER NOT NULL DEFAULT 0,
+    team_dreb_on INTEGER NOT NULL DEFAULT 0,
+    opp_fgm_on INTEGER NOT NULL DEFAULT 0,
+    opp_fga_on INTEGER NOT NULL DEFAULT 0,
+    opp_fg2a_on INTEGER NOT NULL DEFAULT 0,
+    opp_fg3a_on INTEGER NOT NULL DEFAULT 0,
+    opp_fta_on INTEGER NOT NULL DEFAULT 0,
+    opp_tov_on INTEGER NOT NULL DEFAULT 0,
+    opp_oreb_on INTEGER NOT NULL DEFAULT 0,
+    opp_dreb_on INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (game_id, player_id),
+    FOREIGN KEY (game_id) REFERENCES games(game_id),
+    FOREIGN KEY (player_id) REFERENCES players(player_id),
+    FOREIGN KEY (team_id) REFERENCES teams(team_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_player_game_stats_player ON player_game_stats (player_id, season_id);
+CREATE INDEX IF NOT EXISTS idx_player_game_stats_team ON player_game_stats (team_id, season_id);
+
+-- One row per team per game from play-by-play (team rebounds and team turnovers included).
+CREATE TABLE IF NOT EXISTS team_game_stats (
+    game_id TEXT NOT NULL,
+    team_id INTEGER NOT NULL,
+    opponent_team_id INTEGER NOT NULL,
+    league_id INTEGER NOT NULL,
+    season_id INTEGER NOT NULL,
+    is_home INTEGER NOT NULL,
+    poss INTEGER NOT NULL,
+    garbage_poss INTEGER NOT NULL DEFAULT 0,
+    pts INTEGER NOT NULL DEFAULT 0,
+    fgm INTEGER NOT NULL DEFAULT 0,
+    fga INTEGER NOT NULL DEFAULT 0,
+    fg3m INTEGER NOT NULL DEFAULT 0,
+    fg3a INTEGER NOT NULL DEFAULT 0,
+    ftm INTEGER NOT NULL DEFAULT 0,
+    fta INTEGER NOT NULL DEFAULT 0,
+    oreb INTEGER NOT NULL DEFAULT 0,
+    dreb INTEGER NOT NULL DEFAULT 0,
+    ast INTEGER NOT NULL DEFAULT 0,
+    stl INTEGER NOT NULL DEFAULT 0,
+    blk INTEGER NOT NULL DEFAULT 0,
+    tov INTEGER NOT NULL DEFAULT 0,
+    pf INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (game_id, team_id),
+    FOREIGN KEY (game_id) REFERENCES games(game_id),
+    FOREIGN KEY (team_id) REFERENCES teams(team_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_team_game_stats_team ON team_game_stats (team_id, season_id);
+
+-- Season totals per player and team (a player who changed clubs has one row per club).
+CREATE VIEW IF NOT EXISTS v_player_team_season AS
+SELECT
+    player_id, team_id, league_id, season_id,
+    COUNT(*) AS games,
+    SUM(COALESCE(starter, 0)) AS starts,
+    SUM(seconds_on) / 60.0 AS minutes,
+    SUM(pts) AS pts,
+    SUM(fgm) AS fgm,
+    SUM(fga) AS fga,
+    SUM(fg3m) AS fg3m,
+    SUM(fg3a) AS fg3a,
+    SUM(ftm) AS ftm,
+    SUM(fta) AS fta,
+    SUM(oreb) AS oreb,
+    SUM(dreb) AS dreb,
+    SUM(ast) AS ast,
+    SUM(stl) AS stl,
+    SUM(blk) AS blk,
+    SUM(tov) AS tov,
+    SUM(pf) AS pf,
+    SUM(pfd) AS pfd,
+    SUM(blka) AS blka,
+    SUM(off_poss) AS off_poss,
+    SUM(def_poss) AS def_poss,
+    SUM(garbage_off_poss) AS garbage_off_poss,
+    SUM(garbage_def_poss) AS garbage_def_poss,
+    SUM(team_pts_on) AS team_pts_on,
+    SUM(opp_pts_on) AS opp_pts_on,
+    SUM(team_fgm_on) AS team_fgm_on,
+    SUM(team_fga_on) AS team_fga_on,
+    SUM(team_fg3a_on) AS team_fg3a_on,
+    SUM(team_fta_on) AS team_fta_on,
+    SUM(team_tov_on) AS team_tov_on,
+    SUM(team_oreb_on) AS team_oreb_on,
+    SUM(team_dreb_on) AS team_dreb_on,
+    SUM(opp_fgm_on) AS opp_fgm_on,
+    SUM(opp_fga_on) AS opp_fga_on,
+    SUM(opp_fg2a_on) AS opp_fg2a_on,
+    SUM(opp_fg3a_on) AS opp_fg3a_on,
+    SUM(opp_fta_on) AS opp_fta_on,
+    SUM(opp_tov_on) AS opp_tov_on,
+    SUM(opp_oreb_on) AS opp_oreb_on,
+    SUM(opp_dreb_on) AS opp_dreb_on
+FROM player_game_stats
+GROUP BY player_id, team_id, league_id, season_id;
+
+-- Season totals per player over all clubs.
+CREATE VIEW IF NOT EXISTS v_player_season AS
+SELECT
+    player_id, league_id, season_id,
+    GROUP_CONCAT(DISTINCT team_id) AS team_ids,
+    COUNT(*) AS games,
+    SUM(COALESCE(starter, 0)) AS starts,
+    SUM(seconds_on) / 60.0 AS minutes,
+    SUM(pts) AS pts,
+    SUM(fgm) AS fgm,
+    SUM(fga) AS fga,
+    SUM(fg3m) AS fg3m,
+    SUM(fg3a) AS fg3a,
+    SUM(ftm) AS ftm,
+    SUM(fta) AS fta,
+    SUM(oreb) AS oreb,
+    SUM(dreb) AS dreb,
+    SUM(ast) AS ast,
+    SUM(stl) AS stl,
+    SUM(blk) AS blk,
+    SUM(tov) AS tov,
+    SUM(pf) AS pf,
+    SUM(pfd) AS pfd,
+    SUM(blka) AS blka,
+    SUM(off_poss) AS off_poss,
+    SUM(def_poss) AS def_poss,
+    SUM(garbage_off_poss) AS garbage_off_poss,
+    SUM(garbage_def_poss) AS garbage_def_poss,
+    SUM(team_pts_on) AS team_pts_on,
+    SUM(opp_pts_on) AS opp_pts_on,
+    SUM(team_fgm_on) AS team_fgm_on,
+    SUM(team_fga_on) AS team_fga_on,
+    SUM(team_fg3a_on) AS team_fg3a_on,
+    SUM(team_fta_on) AS team_fta_on,
+    SUM(team_tov_on) AS team_tov_on,
+    SUM(team_oreb_on) AS team_oreb_on,
+    SUM(team_dreb_on) AS team_dreb_on,
+    SUM(opp_fgm_on) AS opp_fgm_on,
+    SUM(opp_fga_on) AS opp_fga_on,
+    SUM(opp_fg2a_on) AS opp_fg2a_on,
+    SUM(opp_fg3a_on) AS opp_fg3a_on,
+    SUM(opp_fta_on) AS opp_fta_on,
+    SUM(opp_tov_on) AS opp_tov_on,
+    SUM(opp_oreb_on) AS opp_oreb_on,
+    SUM(opp_dreb_on) AS opp_dreb_on
+FROM player_game_stats
+GROUP BY player_id, league_id, season_id;
+
+-- Rate stats per player season (raw, not yet shrunk; read with the sample size columns).
+CREATE VIEW IF NOT EXISTS v_player_season_rates AS
+SELECT
+    s.player_id, p.canonical_name AS player, s.league_id, s.season_id, s.team_ids,
+    s.games, s.starts, s.minutes, s.off_poss, s.def_poss, s.fga, s.fta,
+    s.minutes / NULLIF(s.games, 0) AS mpg,
+    (s.off_poss + s.def_poss) / 2.0 AS poss,
+    100.0 * s.pts / NULLIF((s.off_poss + s.def_poss) / 2.0, 0) AS pts_per100,
+    100.0 * (s.oreb + s.dreb) / NULLIF((s.off_poss + s.def_poss) / 2.0, 0) AS reb_per100,
+    100.0 * s.ast / NULLIF((s.off_poss + s.def_poss) / 2.0, 0) AS ast_per100,
+    100.0 * s.stl / NULLIF((s.off_poss + s.def_poss) / 2.0, 0) AS stl_per100,
+    100.0 * s.blk / NULLIF((s.off_poss + s.def_poss) / 2.0, 0) AS blk_per100,
+    100.0 * s.tov / NULLIF((s.off_poss + s.def_poss) / 2.0, 0) AS tov_per100,
+    100.0 * s.pf / NULLIF((s.off_poss + s.def_poss) / 2.0, 0) AS pf_per100,
+    100.0 * s.pfd / NULLIF((s.off_poss + s.def_poss) / 2.0, 0) AS pfd_per100,
+    s.pts / NULLIF(2.0 * (s.fga + 0.44 * s.fta), 0) AS ts_pct,
+    (s.fgm + 0.5 * s.fg3m) / NULLIF(1.0 * s.fga, 0) AS efg_pct,
+    1.0 * s.fgm / NULLIF(s.fga, 0) AS fg_pct,
+    1.0 * (s.fgm - s.fg3m) / NULLIF(s.fga - s.fg3a, 0) AS fg2_pct,
+    1.0 * s.fg3m / NULLIF(s.fg3a, 0) AS fg3_pct,
+    1.0 * s.ftm / NULLIF(s.fta, 0) AS ft_pct,
+    1.0 * s.fg3a / NULLIF(s.fga, 0) AS fg3a_rate,
+    1.0 * s.fta / NULLIF(s.fga, 0) AS fta_rate,
+    (s.fga + 0.44 * s.fta + s.tov) / NULLIF(s.team_fga_on + 0.44 * s.team_fta_on + s.team_tov_on, 0) AS usg_pct,
+    1.0 * s.ast / NULLIF(s.team_fgm_on - s.fgm, 0) AS ast_pct,
+    s.tov / NULLIF(s.fga + 0.44 * s.fta + s.tov, 0) AS tov_pct,
+    1.0 * s.ast / NULLIF(s.tov, 0) AS ast_to,
+    1.0 * s.oreb / NULLIF(s.team_oreb_on + s.opp_dreb_on, 0) AS orb_pct,
+    1.0 * s.dreb / NULLIF(s.team_dreb_on + s.opp_oreb_on, 0) AS drb_pct,
+    1.0 * (s.oreb + s.dreb) / NULLIF(s.team_oreb_on + s.opp_dreb_on + s.team_dreb_on + s.opp_oreb_on, 0) AS trb_pct,
+    1.0 * s.stl / NULLIF(s.def_poss, 0) AS stl_pct,
+    1.0 * s.blk / NULLIF(s.opp_fg2a_on, 0) AS blk_pct,
+    1.0 * s.blka / NULLIF(s.fga, 0) AS blocked_pct,
+    100.0 * s.team_pts_on / NULLIF(s.off_poss, 0) AS on_ortg,
+    100.0 * s.opp_pts_on / NULLIF(s.def_poss, 0) AS on_drtg,
+    100.0 * s.team_pts_on / NULLIF(s.off_poss, 0) - 100.0 * s.opp_pts_on / NULLIF(s.def_poss, 0) AS on_net
+FROM v_player_season s
+JOIN players p ON p.player_id = s.player_id;
+
+-- On/off per player and club: team ratings with the player on and off the floor.
+CREATE VIEW IF NOT EXISTS v_player_on_off AS
+WITH team_season AS (
+    SELECT t.team_id, t.league_id, t.season_id,
+           SUM(t.poss) AS off_poss, SUM(o.poss) AS def_poss,
+           SUM(t.pts) AS pts, SUM(o.pts) AS opp_pts
+    FROM team_game_stats t
+    JOIN team_game_stats o ON o.game_id = t.game_id AND o.team_id = t.opponent_team_id
+    GROUP BY t.team_id, t.league_id, t.season_id
+)
+SELECT
+    s.player_id, p.canonical_name AS player, s.team_id, s.league_id, s.season_id, s.games, s.minutes,
+    s.off_poss AS on_off_poss, s.def_poss AS on_def_poss,
+    ts.off_poss - s.off_poss AS off_off_poss, ts.def_poss - s.def_poss AS off_def_poss,
+    100.0 * s.team_pts_on / NULLIF(s.off_poss, 0) AS on_ortg,
+    100.0 * s.opp_pts_on / NULLIF(s.def_poss, 0) AS on_drtg,
+    100.0 * (ts.pts - s.team_pts_on) / NULLIF(ts.off_poss - s.off_poss, 0) AS off_ortg,
+    100.0 * (ts.opp_pts - s.opp_pts_on) / NULLIF(ts.def_poss - s.def_poss, 0) AS off_drtg,
+    (100.0 * s.team_pts_on / NULLIF(s.off_poss, 0) - 100.0 * s.opp_pts_on / NULLIF(s.def_poss, 0))
+      - (100.0 * (ts.pts - s.team_pts_on) / NULLIF(ts.off_poss - s.off_poss, 0)
+         - 100.0 * (ts.opp_pts - s.opp_pts_on) / NULLIF(ts.def_poss - s.def_poss, 0)) AS on_off_net
+FROM v_player_team_season s
+JOIN team_season ts ON ts.team_id = s.team_id AND ts.league_id = s.league_id AND ts.season_id = s.season_id
+JOIN players p ON p.player_id = s.player_id;
+
+-- Team season: ratings, pace and the four factors (offense and defense).
+CREATE VIEW IF NOT EXISTS v_team_season AS
+SELECT
+    t.team_id, tm.canonical_name AS team, t.league_id, t.season_id,
+    COUNT(*) AS games,
+    SUM(CASE WHEN t.pts > o.pts THEN 1 ELSE 0 END) AS wins,
+    SUM(t.poss) AS poss,
+    1.0 * SUM(t.poss) / COUNT(*) AS poss_per_game,
+    100.0 * SUM(t.pts) / SUM(t.poss) AS ortg,
+    100.0 * SUM(o.pts) / SUM(o.poss) AS drtg,
+    100.0 * SUM(t.pts) / SUM(t.poss) - 100.0 * SUM(o.pts) / SUM(o.poss) AS net_rtg,
+    (SUM(t.fgm) + 0.5 * SUM(t.fg3m)) / SUM(t.fga) AS efg_pct,
+    1.0 * SUM(t.tov) / SUM(t.poss) AS tov_pct,
+    1.0 * SUM(t.oreb) / (SUM(t.oreb) + SUM(o.dreb)) AS orb_pct,
+    1.0 * SUM(t.ftm) / SUM(t.fga) AS ft_rate,
+    (SUM(o.fgm) + 0.5 * SUM(o.fg3m)) / SUM(o.fga) AS opp_efg_pct,
+    1.0 * SUM(o.tov) / SUM(o.poss) AS opp_tov_pct,
+    1.0 * SUM(t.dreb) / (SUM(t.dreb) + SUM(o.oreb)) AS drb_pct,
+    1.0 * SUM(o.ftm) / SUM(o.fga) AS opp_ft_rate,
+    1.0 * SUM(t.fg3a) / SUM(t.fga) AS fg3a_rate,
+    1.0 * SUM(t.ast) / SUM(t.fgm) AS ast_rate
+FROM team_game_stats t
+JOIN team_game_stats o ON o.game_id = t.game_id AND o.team_id = t.opponent_team_id
+JOIN teams tm ON tm.team_id = t.team_id
+GROUP BY t.team_id, t.league_id, t.season_id;
+
+-- Shot profile per player season (from shot_tags).
+CREATE VIEW IF NOT EXISTS v_player_season_shooting AS
+SELECT
+    s.player_id, p.canonical_name AS player, g.league_id, g.season_id,
+    COUNT(*) AS fga,
+    AVG(s.distance_m) AS avg_distance_m,
+    1.0 * SUM(s.zone = 'rim') / COUNT(*) AS rim_rate,
+    1.0 * SUM(s.zone = 'paint') / COUNT(*) AS paint_rate,
+    1.0 * SUM(s.zone = 'midrange') / COUNT(*) AS midrange_rate,
+    1.0 * SUM(s.zone = 'corner3') / COUNT(*) AS corner3_rate,
+    1.0 * SUM(s.zone = 'above_break3') / COUNT(*) AS above_break3_rate,
+    1.0 * SUM(s.made * (s.zone = 'rim')) / NULLIF(SUM(s.zone = 'rim'), 0) AS rim_fg_pct,
+    1.0 * SUM(s.made * (s.zone = 'paint')) / NULLIF(SUM(s.zone = 'paint'), 0) AS paint_fg_pct,
+    1.0 * SUM(s.made * (s.zone = 'midrange')) / NULLIF(SUM(s.zone = 'midrange'), 0) AS midrange_fg_pct,
+    1.0 * SUM(s.made * (s.zone = 'corner3')) / NULLIF(SUM(s.zone = 'corner3'), 0) AS corner3_fg_pct,
+    1.0 * SUM(s.made * (s.zone = 'above_break3')) / NULLIF(SUM(s.zone = 'above_break3'), 0) AS above_break3_fg_pct,
+    1.0 * SUM(s.made * s.is_assisted * (s.shot_type = '2pt')) / NULLIF(SUM(s.made * (s.shot_type = '2pt')), 0) AS assisted_fg2_pct,
+    1.0 * SUM(s.made * s.is_assisted * (s.shot_type = '3pt')) / NULLIF(SUM(s.made * (s.shot_type = '3pt')), 0) AS assisted_fg3_pct,
+    1.0 * SUM(s.is_transition) / COUNT(*) AS transition_rate,
+    1.0 * SUM(s.is_putback) / COUNT(*) AS putback_rate,
+    1.0 * SUM(s.is_blocked) / COUNT(*) AS blocked_rate,
+    SUM(s.is_clutch) AS clutch_fga,
+    1.0 * SUM(s.made * s.is_clutch) / NULLIF(SUM(s.is_clutch), 0) AS clutch_fg_pct
+FROM shot_tags s
+JOIN games g ON g.game_id = s.game_id
+JOIN players p ON p.player_id = s.player_id
+GROUP BY s.player_id, g.league_id, g.season_id;
+
+-- Regularized adjusted plus-minus (scripts/analytics/build_rapm.py).
+-- Points per 100 possessions relative to a league-average player; positive = good on both ends.
+CREATE TABLE IF NOT EXISTS player_rapm (
+    player_id INTEGER NOT NULL,
+    scope TEXT NOT NULL,                 -- season | multi (all seasons, older ones down-weighted)
+    league_id INTEGER NOT NULL,
+    season_id INTEGER NOT NULL,          -- the season, or the latest season of a multi-season model
+    lambda REAL NOT NULL,                -- ridge penalty chosen by game-level cross-validation
+    bootstrap_samples INTEGER NOT NULL,
+    off_poss REAL NOT NULL,              -- possessions in the model (weighted, garbage time excluded)
+    def_poss REAL NOT NULL,
+    orapm REAL NOT NULL,
+    drapm REAL NOT NULL,
+    rapm REAL NOT NULL,
+    orapm_se REAL,                       -- bootstrap standard deviation (whole games resampled)
+    drapm_se REAL,
+    rapm_se REAL,
+    rapm_ci_low REAL,                    -- rapm -/+ 1.645 * rapm_se (90 % interval)
+    rapm_ci_high REAL,
+    PRIMARY KEY (player_id, scope, league_id, season_id),
+    FOREIGN KEY (player_id) REFERENCES players(player_id)
+);
+
+-- Split-half reliability of rate stats (scripts/analytics/validate_analytics.py).
+-- k_stabilization: sample size (in `denominator` units) at which a stat is half signal, half noise.
+-- Shrink an observed rate x with sample n towards league_mean: (n * x + k * league_mean) / (n + k).
+CREATE TABLE IF NOT EXISTS stat_stabilization (
+    league_id INTEGER NOT NULL,
+    stat TEXT NOT NULL,
+    denominator TEXT NOT NULL,
+    k_stabilization REAL,                -- NULL when the stat showed no reliable signal
+    r_half REAL NOT NULL,                -- mean split-half correlation
+    r_half_sd REAL NOT NULL,             -- spread over the random splits
+    n_half_mean REAL NOT NULL,
+    players INTEGER NOT NULL,
+    league_mean REAL,
+    PRIMARY KEY (league_id, stat)
+);
+
+-- Rate stats shrunk towards the league mean with the stabilization constants:
+--   stat = (numerator + k * league_mean) / (denominator + k)
+--   stat_reliability = denominator / (denominator + k): share of the estimate that is the player's own data
+-- *_raw is the unshrunk value. Use these for ranking and comparing players.
+CREATE VIEW IF NOT EXISTS v_player_season_shrunk AS
+SELECT
+    s.player_id, p.canonical_name AS player, s.league_id, s.season_id, s.team_ids, s.games, s.minutes,
+    (1.0 * (s.pts / 2.0)) / NULLIF(s.fga + 0.44 * s.fta, 0) AS ts_pct_raw,
+    (1.0 * (s.pts / 2.0) + COALESCE(k0.k_stabilization, 0) * k0.league_mean) / NULLIF(1.0 * (s.fga + 0.44 * s.fta) + COALESCE(k0.k_stabilization, 0), 0) AS ts_pct,
+    (1.0 * (s.fga + 0.44 * s.fta)) / NULLIF(1.0 * (s.fga + 0.44 * s.fta) + COALESCE(k0.k_stabilization, 0), 0) AS ts_pct_reliability,
+    (1.0 * (s.fgm + 0.5 * s.fg3m)) / NULLIF(s.fga, 0) AS efg_pct_raw,
+    (1.0 * (s.fgm + 0.5 * s.fg3m) + COALESCE(k1.k_stabilization, 0) * k1.league_mean) / NULLIF(1.0 * (s.fga) + COALESCE(k1.k_stabilization, 0), 0) AS efg_pct,
+    (1.0 * (s.fga)) / NULLIF(1.0 * (s.fga) + COALESCE(k1.k_stabilization, 0), 0) AS efg_pct_reliability,
+    (1.0 * (s.fgm - s.fg3m)) / NULLIF(s.fga - s.fg3a, 0) AS fg2_pct_raw,
+    (1.0 * (s.fgm - s.fg3m) + COALESCE(k2.k_stabilization, 0) * k2.league_mean) / NULLIF(1.0 * (s.fga - s.fg3a) + COALESCE(k2.k_stabilization, 0), 0) AS fg2_pct,
+    (1.0 * (s.fga - s.fg3a)) / NULLIF(1.0 * (s.fga - s.fg3a) + COALESCE(k2.k_stabilization, 0), 0) AS fg2_pct_reliability,
+    (1.0 * (s.fg3m)) / NULLIF(s.fg3a, 0) AS fg3_pct_raw,
+    (1.0 * (s.fg3m) + COALESCE(k3.k_stabilization, 0) * k3.league_mean) / NULLIF(1.0 * (s.fg3a) + COALESCE(k3.k_stabilization, 0), 0) AS fg3_pct,
+    (1.0 * (s.fg3a)) / NULLIF(1.0 * (s.fg3a) + COALESCE(k3.k_stabilization, 0), 0) AS fg3_pct_reliability,
+    (1.0 * (s.ftm)) / NULLIF(s.fta, 0) AS ft_pct_raw,
+    (1.0 * (s.ftm) + COALESCE(k4.k_stabilization, 0) * k4.league_mean) / NULLIF(1.0 * (s.fta) + COALESCE(k4.k_stabilization, 0), 0) AS ft_pct,
+    (1.0 * (s.fta)) / NULLIF(1.0 * (s.fta) + COALESCE(k4.k_stabilization, 0), 0) AS ft_pct_reliability,
+    (1.0 * (s.fta)) / NULLIF(s.fga, 0) AS fta_rate_raw,
+    (1.0 * (s.fta) + COALESCE(k5.k_stabilization, 0) * k5.league_mean) / NULLIF(1.0 * (s.fga) + COALESCE(k5.k_stabilization, 0), 0) AS fta_rate,
+    (1.0 * (s.fga)) / NULLIF(1.0 * (s.fga) + COALESCE(k5.k_stabilization, 0), 0) AS fta_rate_reliability,
+    (1.0 * (s.fga + 0.44 * s.fta + s.tov)) / NULLIF(s.team_fga_on + 0.44 * s.team_fta_on + s.team_tov_on, 0) AS usg_pct_raw,
+    (1.0 * (s.fga + 0.44 * s.fta + s.tov) + COALESCE(k6.k_stabilization, 0) * k6.league_mean) / NULLIF(1.0 * (s.team_fga_on + 0.44 * s.team_fta_on + s.team_tov_on) + COALESCE(k6.k_stabilization, 0), 0) AS usg_pct,
+    (1.0 * (s.team_fga_on + 0.44 * s.team_fta_on + s.team_tov_on)) / NULLIF(1.0 * (s.team_fga_on + 0.44 * s.team_fta_on + s.team_tov_on) + COALESCE(k6.k_stabilization, 0), 0) AS usg_pct_reliability,
+    (1.0 * (s.ast)) / NULLIF(s.team_fgm_on - s.fgm, 0) AS ast_pct_raw,
+    (1.0 * (s.ast) + COALESCE(k7.k_stabilization, 0) * k7.league_mean) / NULLIF(1.0 * (s.team_fgm_on - s.fgm) + COALESCE(k7.k_stabilization, 0), 0) AS ast_pct,
+    (1.0 * (s.team_fgm_on - s.fgm)) / NULLIF(1.0 * (s.team_fgm_on - s.fgm) + COALESCE(k7.k_stabilization, 0), 0) AS ast_pct_reliability,
+    (1.0 * (s.tov)) / NULLIF(s.fga + 0.44 * s.fta + s.tov, 0) AS tov_pct_raw,
+    (1.0 * (s.tov) + COALESCE(k8.k_stabilization, 0) * k8.league_mean) / NULLIF(1.0 * (s.fga + 0.44 * s.fta + s.tov) + COALESCE(k8.k_stabilization, 0), 0) AS tov_pct,
+    (1.0 * (s.fga + 0.44 * s.fta + s.tov)) / NULLIF(1.0 * (s.fga + 0.44 * s.fta + s.tov) + COALESCE(k8.k_stabilization, 0), 0) AS tov_pct_reliability,
+    (1.0 * (s.oreb)) / NULLIF(s.team_oreb_on + s.opp_dreb_on, 0) AS orb_pct_raw,
+    (1.0 * (s.oreb) + COALESCE(k9.k_stabilization, 0) * k9.league_mean) / NULLIF(1.0 * (s.team_oreb_on + s.opp_dreb_on) + COALESCE(k9.k_stabilization, 0), 0) AS orb_pct,
+    (1.0 * (s.team_oreb_on + s.opp_dreb_on)) / NULLIF(1.0 * (s.team_oreb_on + s.opp_dreb_on) + COALESCE(k9.k_stabilization, 0), 0) AS orb_pct_reliability,
+    (1.0 * (s.dreb)) / NULLIF(s.team_dreb_on + s.opp_oreb_on, 0) AS drb_pct_raw,
+    (1.0 * (s.dreb) + COALESCE(k10.k_stabilization, 0) * k10.league_mean) / NULLIF(1.0 * (s.team_dreb_on + s.opp_oreb_on) + COALESCE(k10.k_stabilization, 0), 0) AS drb_pct,
+    (1.0 * (s.team_dreb_on + s.opp_oreb_on)) / NULLIF(1.0 * (s.team_dreb_on + s.opp_oreb_on) + COALESCE(k10.k_stabilization, 0), 0) AS drb_pct_reliability,
+    (1.0 * (s.stl)) / NULLIF(s.def_poss, 0) AS stl_pct_raw,
+    (1.0 * (s.stl) + COALESCE(k11.k_stabilization, 0) * k11.league_mean) / NULLIF(1.0 * (s.def_poss) + COALESCE(k11.k_stabilization, 0), 0) AS stl_pct,
+    (1.0 * (s.def_poss)) / NULLIF(1.0 * (s.def_poss) + COALESCE(k11.k_stabilization, 0), 0) AS stl_pct_reliability,
+    (1.0 * (s.blk)) / NULLIF(s.opp_fg2a_on, 0) AS blk_pct_raw,
+    (1.0 * (s.blk) + COALESCE(k12.k_stabilization, 0) * k12.league_mean) / NULLIF(1.0 * (s.opp_fg2a_on) + COALESCE(k12.k_stabilization, 0), 0) AS blk_pct,
+    (1.0 * (s.opp_fg2a_on)) / NULLIF(1.0 * (s.opp_fg2a_on) + COALESCE(k12.k_stabilization, 0), 0) AS blk_pct_reliability
+FROM v_player_season s
+JOIN players p ON p.player_id = s.player_id
+LEFT JOIN stat_stabilization k0 ON k0.league_id = s.league_id AND k0.stat = 'ts_pct'
+LEFT JOIN stat_stabilization k1 ON k1.league_id = s.league_id AND k1.stat = 'efg_pct'
+LEFT JOIN stat_stabilization k2 ON k2.league_id = s.league_id AND k2.stat = 'fg2_pct'
+LEFT JOIN stat_stabilization k3 ON k3.league_id = s.league_id AND k3.stat = 'fg3_pct'
+LEFT JOIN stat_stabilization k4 ON k4.league_id = s.league_id AND k4.stat = 'ft_pct'
+LEFT JOIN stat_stabilization k5 ON k5.league_id = s.league_id AND k5.stat = 'fta_rate'
+LEFT JOIN stat_stabilization k6 ON k6.league_id = s.league_id AND k6.stat = 'usg_pct'
+LEFT JOIN stat_stabilization k7 ON k7.league_id = s.league_id AND k7.stat = 'ast_pct'
+LEFT JOIN stat_stabilization k8 ON k8.league_id = s.league_id AND k8.stat = 'tov_pct'
+LEFT JOIN stat_stabilization k9 ON k9.league_id = s.league_id AND k9.stat = 'orb_pct'
+LEFT JOIN stat_stabilization k10 ON k10.league_id = s.league_id AND k10.stat = 'drb_pct'
+LEFT JOIN stat_stabilization k11 ON k11.league_id = s.league_id AND k11.stat = 'stl_pct'
+LEFT JOIN stat_stabilization k12 ON k12.league_id = s.league_id AND k12.stat = 'blk_pct';
+
+-- Player archetypes (scripts/analytics/build_archetypes.py).
+-- scope = 'profile': pooled over all seasons up to as_of_season_id (older seasons down-weighted);
+-- scope = 'season': that season alone. position_group is the functional position (guard / wing / big).
+CREATE TABLE IF NOT EXISTS player_archetypes (
+    player_id INTEGER NOT NULL,
+    as_of_season_id INTEGER NOT NULL,
+    scope TEXT NOT NULL,
+    position_group TEXT NOT NULL,
+    primary_archetype TEXT NOT NULL,
+    secondary_archetype TEXT,
+    minutes REAL NOT NULL,                -- weighted minutes behind the profile
+    tallest_two_share REAL,               -- share of minutes as one of the two tallest on the floor
+    fg3_quality REAL,                     -- P(true 3P% > league mean)
+    features_json TEXT NOT NULL,          -- every shrunk rate and z-score used by the rules
+    PRIMARY KEY (player_id, as_of_season_id, scope),
+    FOREIGN KEY (player_id) REFERENCES players(player_id)
+);
+
+-- Current archetype of every player: latest profile.
+CREATE VIEW IF NOT EXISTS v_player_archetype_current AS
+SELECT a.player_id, p.canonical_name AS player, p.height_cm, a.as_of_season_id, a.position_group,
+       a.primary_archetype, a.secondary_archetype, a.minutes, a.tallest_two_share, a.fg3_quality
+FROM player_archetypes a
+JOIN players p ON p.player_id = a.player_id
+WHERE a.scope = 'profile'
+  AND a.as_of_season_id = (SELECT MAX(b.as_of_season_id) FROM player_archetypes b
+                           WHERE b.player_id = a.player_id AND b.scope = 'profile');

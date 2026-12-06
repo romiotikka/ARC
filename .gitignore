@@ -14,17 +14,18 @@ __pycache__/
 *.pyc
 .env
 
-# ajutised töö- ja testikaustad
+# temporary work and test folders
 .tmp-*/
 .tmp-*
 .pytest_cache/
 .cache/
 *.zip
 
-# andmebaasikoopiad ja käitusraportid
+# database copies and run reports
 data/*.db-journal
 data/*.db-wal
 data/*.db-shm
 data/identity_report.json
+data/analytics_validation.json
 logs/*.json
 logs/*.log

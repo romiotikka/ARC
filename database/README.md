@@ -16,6 +16,7 @@ importer. Rebuild it from its sources with `node scripts/import/rebuild_arc.mjs`
 | Human decisions | `identity_overrides` (loaded from `data/identity_overrides.json`) | review tool |
 | Decisions (immutable) | `identity_decision_sets`, `identity_decisions`, `active_identity_decision_sets` | importer / promotion |
 | Analytics | `team_games`, `player_games`, `events`, `event_relationships`, `lineups`, `lineup_segments` | promotion only |
+| Derived analytics (rebuilt by `scripts/analytics/run_all.py`, see `docs/ANALYTICS.md`) | `possessions`, `possession_segments`, `shot_tags`, `player_game_stats`, `team_game_stats`, `player_rapm`, `stat_stabilization`, views `v_*` | analytics scripts only |
 | Runs & audit | `source_import_runs`, `source_import_analytical_candidates`, `reconstruction_runs`, `reconstruction_run_segments`, `active_reconstructions`, `failed_imports` | importer / promotion |
 
 Nothing reaches the analytics tables except through promotion

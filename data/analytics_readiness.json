@@ -1,0 +1,1279 @@
+{
+  "database": "C:\\Users\\Kasutaja\\Desktop\\ARC\\data\\arc2.db",
+  "read_only": true,
+  "games": {
+    "by_league_season": [
+      {
+        "league": "Estonian-Latvian Basketball League",
+        "season": "2021-22",
+        "games": 194,
+        "without_date": 0,
+        "with_events": 194,
+        "with_box": 194,
+        "with_lineups": 194,
+        "without_score": 0
+      },
+      {
+        "league": "Estonian-Latvian Basketball League",
+        "season": "2022-23",
+        "games": 254,
+        "without_date": 0,
+        "with_events": 254,
+        "with_box": 254,
+        "with_lineups": 254,
+        "without_score": 0
+      },
+      {
+        "league": "Estonian-Latvian Basketball League",
+        "season": "2023-24",
+        "games": 256,
+        "without_date": 5,
+        "with_events": 255,
+        "with_box": 255,
+        "with_lineups": 255,
+        "without_score": 1
+      },
+      {
+        "league": "Estonian-Latvian Basketball League",
+        "season": "2024-25",
+        "games": 227,
+        "without_date": 8,
+        "with_events": 227,
+        "with_box": 227,
+        "with_lineups": 227,
+        "without_score": 0
+      },
+      {
+        "league": "Estonian-Latvian Basketball League",
+        "season": "2025-26",
+        "games": 200,
+        "without_date": 3,
+        "with_events": 200,
+        "with_box": 200,
+        "with_lineups": 200,
+        "without_score": 0
+      },
+      {
+        "league": "Estonian-Latvian Basketball League",
+        "season": "2026-27",
+        "games": 95,
+        "without_date": 9,
+        "with_events": 86,
+        "with_box": 86,
+        "with_lineups": 86,
+        "without_score": 9
+      }
+    ],
+    "status": {
+      "boxscore_imported": 1216,
+      "source_unavailable": 1,
+      "scheduled": 9
+    },
+    "competition_type": {
+      "(null)": 1226
+    }
+  },
+  "event_types": {
+    "type_subtype": [
+      {
+        "event_type": "2pt",
+        "subtype": "layup",
+        "n": 31247,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "2pt",
+        "subtype": "jumpshot",
+        "n": 30362,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "2pt",
+        "subtype": "drivinglayup",
+        "n": 7948,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "2pt",
+        "subtype": "turnaroundjumpshot",
+        "n": 4929,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "2pt",
+        "subtype": "floatingjumpshot",
+        "n": 4764,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "2pt",
+        "subtype": "dunk",
+        "n": 3451,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "2pt",
+        "subtype": "fadeaway",
+        "n": 3002,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "2pt",
+        "subtype": "hookshot",
+        "n": 2771,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "2pt",
+        "subtype": "pullupjumpshot",
+        "n": 2605,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "2pt",
+        "subtype": "tipinlayup",
+        "n": 1087,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "2pt",
+        "subtype": "alleyoop",
+        "n": 748,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "2pt",
+        "subtype": "stepbackjumpshot",
+        "n": 719,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "2pt",
+        "subtype": "reverselayup",
+        "n": 599,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "2pt",
+        "subtype": "eurostep",
+        "n": 215,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "2pt",
+        "subtype": "alleyoopdunk",
+        "n": 144,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "2pt",
+        "subtype": "tipindunk",
+        "n": 64,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "2pt",
+        "subtype": null,
+        "n": 1,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "3pt",
+        "subtype": "jumpshot",
+        "n": 52037,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "3pt",
+        "subtype": "pullupjumpshot",
+        "n": 5330,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "3pt",
+        "subtype": "fadeaway",
+        "n": 4340,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "3pt",
+        "subtype": "stepbackjumpshot",
+        "n": 1696,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "3pt",
+        "subtype": "floatingjumpshot",
+        "n": 522,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "3pt",
+        "subtype": "turnaroundjumpshot",
+        "n": 76,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "assist",
+        "subtype": null,
+        "n": 43423,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "block",
+        "subtype": null,
+        "n": 5917,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "foul",
+        "subtype": "personal",
+        "n": 46543,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "foul",
+        "subtype": "offensive",
+        "n": 3382,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "foul",
+        "subtype": "unsportsmanlike",
+        "n": 642,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "foul",
+        "subtype": "technical",
+        "n": 564,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "foul",
+        "subtype": "coachtechnical",
+        "n": 268,
+        "without_player": 268,
+        "without_team": 0
+      },
+      {
+        "event_type": "foul",
+        "subtype": "benchtechnical",
+        "n": 124,
+        "without_player": 124,
+        "without_team": 0
+      },
+      {
+        "event_type": "foul",
+        "subtype": "disruptive",
+        "n": 37,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "foul",
+        "subtype": "flagrant",
+        "n": 32,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "foul",
+        "subtype": "throwin",
+        "n": 7,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "foul",
+        "subtype": "disqualifying",
+        "n": 7,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "foul",
+        "subtype": "coachdisqualifying",
+        "n": 2,
+        "without_player": 2,
+        "without_team": 0
+      },
+      {
+        "event_type": "foulon",
+        "subtype": null,
+        "n": 50648,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "freethrow",
+        "subtype": "2of2",
+        "n": 20544,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "freethrow",
+        "subtype": "1of2",
+        "n": 20544,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "freethrow",
+        "subtype": "1of1",
+        "n": 5381,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "freethrow",
+        "subtype": "3of3",
+        "n": 850,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "freethrow",
+        "subtype": "2of3",
+        "n": 850,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "freethrow",
+        "subtype": "1of3",
+        "n": 850,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "game",
+        "subtype": "start",
+        "n": 1215,
+        "without_player": 1215,
+        "without_team": 1215
+      },
+      {
+        "event_type": "game",
+        "subtype": "end",
+        "n": 1211,
+        "without_player": 1211,
+        "without_team": 1211
+      },
+      {
+        "event_type": "headcoachchallenge",
+        "subtype": "outofbounds",
+        "n": 350,
+        "without_player": 350,
+        "without_team": 0
+      },
+      {
+        "event_type": "headcoachchallenge",
+        "subtype": "foul",
+        "n": 138,
+        "without_player": 138,
+        "without_team": 0
+      },
+      {
+        "event_type": "headcoachchallenge",
+        "subtype": "violence",
+        "n": 36,
+        "without_player": 36,
+        "without_team": 0
+      },
+      {
+        "event_type": "headcoachchallenge",
+        "subtype": "gameorshotclock",
+        "n": 18,
+        "without_player": 18,
+        "without_team": 0
+      },
+      {
+        "event_type": "headcoachchallenge",
+        "subtype": "goalorinterference",
+        "n": 12,
+        "without_player": 12,
+        "without_team": 0
+      },
+      {
+        "event_type": "headcoachchallenge",
+        "subtype": "3pt",
+        "n": 7,
+        "without_player": 7,
+        "without_team": 0
+      },
+      {
+        "event_type": "headcoachchallenge",
+        "subtype": "2pt",
+        "n": 7,
+        "without_player": 7,
+        "without_team": 0
+      },
+      {
+        "event_type": "jumpball",
+        "subtype": "won",
+        "n": 1216,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "jumpball",
+        "subtype": "startperiod",
+        "n": 1216,
+        "without_player": 1216,
+        "without_team": 1216
+      },
+      {
+        "event_type": "jumpball",
+        "subtype": "lost",
+        "n": 1216,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "jumpball",
+        "subtype": "heldball",
+        "n": 761,
+        "without_player": 761,
+        "without_team": 0
+      },
+      {
+        "event_type": "jumpball",
+        "subtype": "lodgedball",
+        "n": 57,
+        "without_player": 57,
+        "without_team": 0
+      },
+      {
+        "event_type": "jumpball",
+        "subtype": "outofbounds",
+        "n": 13,
+        "without_player": 13,
+        "without_team": 0
+      },
+      {
+        "event_type": "jumpball",
+        "subtype": "outofboundsrebound",
+        "n": 10,
+        "without_player": 10,
+        "without_team": 0
+      },
+      {
+        "event_type": "period",
+        "subtype": "start",
+        "n": 4920,
+        "without_player": 4920,
+        "without_team": 4920
+      },
+      {
+        "event_type": "period",
+        "subtype": "end",
+        "n": 4918,
+        "without_player": 4918,
+        "without_team": 4918
+      },
+      {
+        "event_type": "rebound",
+        "subtype": "defensive",
+        "n": 65095,
+        "without_player": 5489,
+        "without_team": 0
+      },
+      {
+        "event_type": "rebound",
+        "subtype": "offensive",
+        "n": 28157,
+        "without_player": 4602,
+        "without_team": 0
+      },
+      {
+        "event_type": "rebound",
+        "subtype": "offensivedeadball",
+        "n": 118,
+        "without_player": 118,
+        "without_team": 0
+      },
+      {
+        "event_type": "steal",
+        "subtype": null,
+        "n": 18105,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "substitution",
+        "subtype": "out",
+        "n": 77667,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "substitution",
+        "subtype": "in",
+        "n": 77667,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "timeout",
+        "subtype": "full",
+        "n": 8118,
+        "without_player": 8118,
+        "without_team": 0
+      },
+      {
+        "event_type": "timeout",
+        "subtype": "officials",
+        "n": 1308,
+        "without_player": 1308,
+        "without_team": 1308
+      },
+      {
+        "event_type": "turnover",
+        "subtype": "badpass",
+        "n": 15804,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "turnover",
+        "subtype": "ballhandling",
+        "n": 8844,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "turnover",
+        "subtype": "offensive",
+        "n": 3638,
+        "without_player": 62,
+        "without_team": 0
+      },
+      {
+        "event_type": "turnover",
+        "subtype": "travel",
+        "n": 2231,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "turnover",
+        "subtype": "outofbounds",
+        "n": 1178,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "turnover",
+        "subtype": "24sec",
+        "n": 1121,
+        "without_player": 1121,
+        "without_team": 0
+      },
+      {
+        "event_type": "turnover",
+        "subtype": "3sec",
+        "n": 262,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "turnover",
+        "subtype": "backcourt",
+        "n": 226,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "turnover",
+        "subtype": "8sec",
+        "n": 99,
+        "without_player": 99,
+        "without_team": 0
+      },
+      {
+        "event_type": "turnover",
+        "subtype": "5sec",
+        "n": 73,
+        "without_player": 63,
+        "without_team": 0
+      },
+      {
+        "event_type": "turnover",
+        "subtype": "doubledribble",
+        "n": 70,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "turnover",
+        "subtype": "other",
+        "n": 36,
+        "without_player": 17,
+        "without_team": 0
+      },
+      {
+        "event_type": "turnover",
+        "subtype": "offensivegoaltending",
+        "n": 6,
+        "without_player": 0,
+        "without_team": 0
+      },
+      {
+        "event_type": "turnover",
+        "subtype": null,
+        "n": 1,
+        "without_player": 1,
+        "without_team": 0
+      }
+    ],
+    "type_result": [
+      {
+        "event_type": "2pt",
+        "event_result": "made",
+        "n": 49698
+      },
+      {
+        "event_type": "2pt",
+        "event_result": "missed",
+        "n": 44958
+      },
+      {
+        "event_type": "3pt",
+        "event_result": "made",
+        "n": 20728
+      },
+      {
+        "event_type": "3pt",
+        "event_result": "missed",
+        "n": 43273
+      },
+      {
+        "event_type": "assist",
+        "event_result": "success",
+        "n": 43423
+      },
+      {
+        "event_type": "block",
+        "event_result": "success",
+        "n": 5917
+      },
+      {
+        "event_type": "foul",
+        "event_result": "success",
+        "n": 51608
+      },
+      {
+        "event_type": "foulon",
+        "event_result": "success",
+        "n": 50648
+      },
+      {
+        "event_type": "freethrow",
+        "event_result": "made",
+        "n": 34489
+      },
+      {
+        "event_type": "freethrow",
+        "event_result": "missed",
+        "n": 14530
+      },
+      {
+        "event_type": "game",
+        "event_result": "success",
+        "n": 2426
+      },
+      {
+        "event_type": "headcoachchallenge",
+        "event_result": "success",
+        "n": 568
+      },
+      {
+        "event_type": "jumpball",
+        "event_result": "heldball",
+        "n": 761
+      },
+      {
+        "event_type": "jumpball",
+        "event_result": "lodgedball",
+        "n": 57
+      },
+      {
+        "event_type": "jumpball",
+        "event_result": "lost",
+        "n": 1216
+      },
+      {
+        "event_type": "jumpball",
+        "event_result": "outofbounds",
+        "n": 13
+      },
+      {
+        "event_type": "jumpball",
+        "event_result": "outofboundsrebound",
+        "n": 10
+      },
+      {
+        "event_type": "jumpball",
+        "event_result": "startperiod",
+        "n": 1216
+      },
+      {
+        "event_type": "jumpball",
+        "event_result": "won",
+        "n": 1216
+      },
+      {
+        "event_type": "period",
+        "event_result": "success",
+        "n": 9838
+      },
+      {
+        "event_type": "rebound",
+        "event_result": "success",
+        "n": 93370
+      },
+      {
+        "event_type": "steal",
+        "event_result": "success",
+        "n": 18105
+      },
+      {
+        "event_type": "substitution",
+        "event_result": "success",
+        "n": 155334
+      },
+      {
+        "event_type": "timeout",
+        "event_result": "success",
+        "n": 9426
+      },
+      {
+        "event_type": "turnover",
+        "event_result": "success",
+        "n": 33589
+      }
+    ]
+  },
+  "fields": {
+    "all_events_fill_pct": {
+      "x": 23.11,
+      "y": 23.11,
+      "coordinate_system": 23.11,
+      "distance": 0.0,
+      "shot_clock": 0.0,
+      "contested": 0.0,
+      "possession_team_id_after": 94.65,
+      "event_secondary_player_id": 0.0,
+      "period_type": 100.0,
+      "clock": 100.0,
+      "metadata_json": 100.0,
+      "source_event_occurrence_id": 100.0,
+      "n": 686417
+    },
+    "field_goal_attempts_fill_pct": {
+      "x": 100.0,
+      "y": 100.0,
+      "coordinate_system": 100.0,
+      "distance": 0.0,
+      "shot_clock": 0.0,
+      "contested": 0.0,
+      "possession_team_id_after": 98.91,
+      "event_secondary_player_id": 0.0,
+      "period_type": 100.0,
+      "clock": 100.0,
+      "metadata_json": 100.0,
+      "source_event_occurrence_id": 100.0,
+      "n": 158657
+    },
+    "fga_xy_pct_by_league_season": {
+      "Estonian-Latvian Basketball League 2021-22": {
+        "fga": 24967,
+        "with_xy_pct": 100.0
+      },
+      "Estonian-Latvian Basketball League 2022-23": {
+        "fga": 33248,
+        "with_xy_pct": 100.0
+      },
+      "Estonian-Latvian Basketball League 2023-24": {
+        "fga": 33130,
+        "with_xy_pct": 100.0
+      },
+      "Estonian-Latvian Basketball League 2024-25": {
+        "fga": 29221,
+        "with_xy_pct": 100.0
+      },
+      "Estonian-Latvian Basketball League 2025-26": {
+        "fga": 26782,
+        "with_xy_pct": 100.0
+      },
+      "Estonian-Latvian Basketball League 2026-27": {
+        "fga": 11309,
+        "with_xy_pct": 100.0
+      }
+    },
+    "fga_coordinate_system": {
+      "fiba_livestats_shot_object_native": 158657
+    },
+    "clock_patterns": {
+      "99:99:99": 200000
+    }
+  },
+  "subtypes": {
+    "rebound": {
+      "total": 93370,
+      "subtype_missing_pct": 0.0,
+      "subtypes": {
+        "defensive": 65095,
+        "offensive": 28157,
+        "offensivedeadball": 118
+      }
+    },
+    "foul": {
+      "total": 51608,
+      "subtype_missing_pct": 0.0,
+      "subtypes": {
+        "personal": 46543,
+        "offensive": 3382,
+        "unsportsmanlike": 642,
+        "technical": 564,
+        "coachtechnical": 268,
+        "benchtechnical": 124,
+        "disruptive": 37,
+        "flagrant": 32,
+        "throwin": 7,
+        "disqualifying": 7,
+        "coachdisqualifying": 2
+      }
+    },
+    "turnover": {
+      "total": 33589,
+      "subtype_missing_pct": 0.0,
+      "subtypes": {
+        "badpass": 15804,
+        "ballhandling": 8844,
+        "offensive": 3638,
+        "travel": 2231,
+        "outofbounds": 1178,
+        "24sec": 1121,
+        "3sec": 262,
+        "backcourt": 226,
+        "8sec": 99,
+        "5sec": 73,
+        "doubledribble": 70,
+        "other": 36,
+        "offensivegoaltending": 6,
+        "None": 1
+      }
+    },
+    "freethrow": {
+      "total": 49019,
+      "subtype_missing_pct": 0.0,
+      "subtypes": {
+        "2of2": 20544,
+        "1of2": 20544,
+        "1of1": 5381,
+        "3of3": 850,
+        "2of3": 850,
+        "1of3": 850
+      }
+    },
+    "jumpball": {
+      "total": 4489,
+      "subtype_missing_pct": 0.0,
+      "subtypes": {
+        "won": 1216,
+        "startperiod": 1216,
+        "lost": 1216,
+        "heldball": 761,
+        "lodgedball": 57,
+        "outofbounds": 13,
+        "outofboundsrebound": 10
+      }
+    },
+    "substitution": {
+      "total": 155334,
+      "subtype_missing_pct": 0.0,
+      "subtypes": {
+        "out": 77667,
+        "in": 77667
+      }
+    },
+    "note": "events has no subtype column; subtype is recovered from source_event_occurrences (or metadata/shot_move). Analytics needs it for OREB/DREB, foul types and turnover types."
+  },
+  "qualifiers": {
+    "made_fg_qualifier_share_pct_by_league_season": {
+      "Estonian-Latvian Basketball League 2021-22": {
+        "pointsinthepaint": 59.1,
+        "fromturnover": 21.21,
+        "2ndchance": 15.11,
+        "fastbreak": 12.52,
+        "_made_fg": 11030
+      },
+      "Estonian-Latvian Basketball League 2022-23": {
+        "pointsinthepaint": 60.78,
+        "fromturnover": 19.89,
+        "2ndchance": 15.35,
+        "fastbreak": 11.67,
+        "_made_fg": 14814
+      },
+      "Estonian-Latvian Basketball League 2023-24": {
+        "pointsinthepaint": 61.28,
+        "fromturnover": 19.3,
+        "2ndchance": 14.86,
+        "fastbreak": 12.3,
+        "_made_fg": 14468
+      },
+      "Estonian-Latvian Basketball League 2024-25": {
+        "pointsinthepaint": 62.23,
+        "fromturnover": 19.67,
+        "2ndchance": 14.9,
+        "fastbreak": 11.6,
+        "_made_fg": 13043
+      },
+      "Estonian-Latvian Basketball League 2025-26": {
+        "pointsinthepaint": 62.92,
+        "fromturnover": 18.16,
+        "2ndchance": 15.27,
+        "fastbreak": 12.27,
+        "_made_fg": 12095
+      },
+      "Estonian-Latvian Basketball League 2026-27": {
+        "pointsinthepaint": 63.44,
+        "fromturnover": 19.82,
+        "2ndchance": 14.45,
+        "fastbreak": 11.86,
+        "_made_fg": 4976
+      }
+    },
+    "qualifier_points_vs_team_box": {
+      "fastbreak": {
+        "team_games_compared": 2455,
+        "equal_pct": 99.1,
+        "diff_pbp_minus_box": {
+          "n": 22,
+          "min": -16,
+          "p05": -16,
+          "p25": -10,
+          "median": -8,
+          "p75": -4,
+          "p95": -1,
+          "max": -1
+        }
+      },
+      "2ndchance": {
+        "team_games_compared": 2455,
+        "equal_pct": 99.06,
+        "diff_pbp_minus_box": {
+          "n": 23,
+          "min": -19,
+          "p05": -16,
+          "p25": -12,
+          "median": -10,
+          "p75": -7,
+          "p95": -4,
+          "max": -2
+        }
+      },
+      "fromturnover": {
+        "team_games_compared": 2455,
+        "equal_pct": 99.06,
+        "diff_pbp_minus_box": {
+          "n": 23,
+          "min": -20,
+          "p05": -18,
+          "p25": -15,
+          "median": -11,
+          "p75": -9,
+          "p95": -4,
+          "max": -2
+        }
+      },
+      "pointsinthepaint": {
+        "team_games_compared": 2455,
+        "equal_pct": 99.06,
+        "diff_pbp_minus_box": {
+          "n": 23,
+          "min": -40,
+          "p05": -40,
+          "p25": -34,
+          "median": -32,
+          "p75": -26,
+          "p95": -22,
+          "max": -22
+        }
+      }
+    },
+    "malformed_metadata_rows": 0
+  },
+  "assists": {
+    "assist_link_status": {
+      "ok": 39283,
+      "ok_free_throw": 4140
+    },
+    "made_fg_total": 70426,
+    "made_fg_assisted_pct": 55.78,
+    "event_relationships": {
+      "previous_action (previousAction)": 217533
+    },
+    "examples": {}
+  },
+  "shots": {
+    "shots_with_xy": 158657,
+    "coordinate_system": {
+      "fiba_livestats_shot_object_native": 158657
+    },
+    "x_range": {
+      "n": 158657,
+      "min": 0.0,
+      "p05": 6.0,
+      "p25": 12.17,
+      "median": 40.26,
+      "p75": 87.68,
+      "p95": 94.0,
+      "max": 99.84
+    },
+    "y_range": {
+      "n": 158657,
+      "min": 0.28,
+      "p05": 9.04,
+      "p25": 42.09,
+      "median": 51.19,
+      "p75": 61.86,
+      "p95": 91.02,
+      "max": 100.0
+    },
+    "team_halves_with_mixed_sides": {
+      "team_halves": 4958,
+      "mixed": 0,
+      "mixed_pct": 0.0
+    },
+    "team_side_flips_at_halftime": {
+      "comparable_team_games": 2432,
+      "flipped": 2430,
+      "flipped_pct": 99.92
+    },
+    "heuristic_distance_m": {
+      "assumption": "x,y in 0..100 of a 28x15 m FIBA court, basket 1.575 m from baseline, nearest basket",
+      "rim_subtypes": {
+        "n": 44540,
+        "min": 0.001,
+        "p05": 0.105,
+        "p25": 0.684,
+        "median": 1.092,
+        "p75": 1.56,
+        "p95": 2.339,
+        "max": 4.505
+      },
+      "2pt": {
+        "n": 94656,
+        "min": 0.001,
+        "p05": 0.265,
+        "p25": 0.911,
+        "median": 1.492,
+        "p75": 2.675,
+        "p95": 5.306,
+        "max": 12.351
+      },
+      "3pt": {
+        "n": 64001,
+        "min": 0.272,
+        "p05": 6.942,
+        "p25": 7.21,
+        "median": 7.476,
+        "p75": 7.825,
+        "p95": 8.57,
+        "max": 14.115
+      },
+      "3pt_closer_than_6.4m_pct": 0.09,
+      "2pt_farther_than_7.0m_pct": 0.03
+    }
+  },
+  "box_reconciliation": {
+    "player_games_compared": 24329,
+    "player_games_with_box_stats_but_no_events": 0,
+    "mismatch_count_by_stat": {
+      "points": 0,
+      "fgm": 0,
+      "fga": 0,
+      "tpm": 0,
+      "tpa": 0,
+      "ftm": 0,
+      "fta": 0,
+      "off_reb": 0,
+      "def_reb": 0,
+      "assists": 0,
+      "steals": 0,
+      "blocks": 0,
+      "turnovers": 0,
+      "personal_fouls": 0,
+      "fouls_drawn": 0
+    },
+    "mismatch_pct_by_stat": {
+      "points": 0.0,
+      "fgm": 0.0,
+      "fga": 0.0,
+      "tpm": 0.0,
+      "tpa": 0.0,
+      "ftm": 0.0,
+      "fta": 0.0,
+      "off_reb": 0.0,
+      "def_reb": 0.0,
+      "assists": 0.0,
+      "steals": 0.0,
+      "blocks": 0.0,
+      "turnovers": 0.0,
+      "personal_fouls": 0.0,
+      "fouls_drawn": 0.0
+    },
+    "examples": {},
+    "team_points": {
+      "compared": 2432,
+      "inconsistent": 0,
+      "examples": []
+    },
+    "team_minutes_minus_expected": {
+      "n": 2432,
+      "min": -30.033,
+      "p05": -0.017,
+      "p25": 0.0,
+      "median": 0.0,
+      "p75": 0.0,
+      "p95": 0.017,
+      "max": 0.05
+    },
+    "unparsable_minutes_values": 0
+  },
+  "possessions": {
+    "formula": "FGA - OREB(incl. team) + TOV(incl. team) + 0.44*FTA",
+    "box_estimate_per_team_game": {
+      "n": 2455,
+      "min": 62.16,
+      "p05": 67.08,
+      "p25": 71.52,
+      "median": 74.52,
+      "p75": 77.92,
+      "p95": 84.24,
+      "max": 110.6
+    },
+    "box_estimate_gap_between_teams": {
+      "n": 1193,
+      "min": 0.0,
+      "p05": 0.16,
+      "p25": 0.84,
+      "median": 2.0,
+      "p75": 3.52,
+      "p95": 6.0,
+      "max": 10.36
+    },
+    "possession_team_id_after_null_pct": 5.35,
+    "pbp_possession_runs_over_box_estimate": {
+      "n": 2432,
+      "min": 0.902,
+      "p05": 0.957,
+      "p25": 0.988,
+      "median": 1.007,
+      "p75": 1.029,
+      "p95": 1.062,
+      "max": 1.149
+    },
+    "note": "pbp runs are raw changes of possession_team_id_after (ordered by period and action_number); a ratio near 1.0 means the stored possession arrow is usable as a starting point."
+  },
+  "lineups": {
+    "team_games_with_segments": 2432,
+    "segment_seconds_minus_expected": {
+      "n": 2432,
+      "min": -86,
+      "p05": 0,
+      "p25": 0,
+      "median": 0,
+      "p75": 0,
+      "p95": 0,
+      "max": 0
+    },
+    "team_games_off_by_more_than_5s": 4,
+    "examples_off": [
+      {
+        "game_id": "estlatbl_2023212099",
+        "team_id": 4,
+        "segment_seconds": 2314,
+        "expected": 2400
+      },
+      {
+        "game_id": "estlatbl_2023212099",
+        "team_id": 16,
+        "segment_seconds": 2314,
+        "expected": 2400
+      },
+      {
+        "game_id": "estlatbl_2023212720",
+        "team_id": 7,
+        "segment_seconds": 2354,
+        "expected": 2400
+      },
+      {
+        "game_id": "estlatbl_2023212720",
+        "team_id": 9,
+        "segment_seconds": 2354,
+        "expected": 2400
+      }
+    ],
+    "games_with_events_but_no_segments": 0,
+    "games_with_events_but_no_segments_examples": [],
+    "games_with_segments_for_one_team_only": 0,
+    "segments_with_null_duration": 0
+  },
+  "players": {
+    "players_with_games_fill_pct": {
+      "height_cm": 0.0,
+      "birth_date": 0.0,
+      "nationality": 18.75,
+      "n": 752
+    },
+    "players_with_10plus_games_fill_pct": {
+      "height_cm": 0.0,
+      "birth_date": 0.0,
+      "nationality": 21.85,
+      "n": 563
+    },
+    "player_games_position_values": {
+      "SG": 6113,
+      "PG": 5730,
+      "SF": 5528,
+      "PF": 5243,
+      "C": 3186,
+      "(null)": 1107,
+      "G": 2
+    }
+  }
+}

@@ -1,4 +1,5 @@
 python-dotenv>=1.0
+numpy>=1.26          # analytics layer (RAPM, validation)
 
 # Development / tests
 pytest>=8.0
