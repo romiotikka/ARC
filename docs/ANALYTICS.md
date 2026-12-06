@@ -156,7 +156,7 @@ his impact (RAPM is shown next to it, not inside it).
 | big | Passing big | >= 6 assists per 100 possessions (~3.5 per game for a big playing 25-30 min) |
 | guard | Floor general | AST% >= 25 % and AST% / USG% >= 1.2 |
 | wing | Point forward | AST% >= 24 % |
-| guard, wing | Pure scorer | USG% >= 24 % and AST% / USG% < 0.9 |
+| guard, wing | Pure scorer | AST% / USG% < 0.9 (low assists for the volume) and either USG% >= 24 % or points per 100 possessions at least 1 SD above the position, not from catch-and-shoot shooting |
 | guard, wing | Shooter | >= 50 % of FGA from three, >= 55 % of makes assisted, AST% < 20 % |
 | guard, wing | 3-and-D | Shooter style plus defence in the top quarter of the position (defensive RAPM, STL% or BLK% at or above the 75th percentile) |
 | guard, wing | Slasher | < 45 % threes, rim rate and FT rate above the position |
@@ -164,7 +164,8 @@ his impact (RAPM is shown next to it, not inside it).
 | guard | Pass-first guard | usage below the position, AST% / USG% >= 1.2 |
 | guard | Scoring guard | USG% >= 18 %, AST% < 17 %, not a shooter |
 | guard | Combo guard | AST% >= 17 % and USG% >= 18 % (generic) |
-| any | Two-way guard / forward / big | defensive RAPM >= +1.5 with RAPM interval low end > -1 |
+| guard, wing | Lockdown defender | defensive RAPM (multi-season) in the top quarter of the position, its 90 % interval above zero, at least 1,500 defensive possessions behind the estimate, usage below the position average and offensive RAPM < +1 (a scorer who also defends is two-way); primary only when no specific role fits (in place of Combo guard, Role player, Hustler or Versatile forward), otherwise the preferred secondary label |
+| any | Two-way guard / forward / big | defensive RAPM >= +1.5 with RAPM interval low end > -1; not given to a lockdown defender |
 | any | Hustler | usage and scoring clearly below the position, offensive rebounds above it and steals or fouls drawn above it; primary only for wings/bigs with no specific role, otherwise secondary |
 | any | Role player | usage and scoring clearly below the position, no specific role; for wings/bigs also no rebounding, defensive or passing number that stands out |
 | any (secondary) | Shot blocker | BLK% >= 3 % and clearly above the position |
@@ -193,3 +194,14 @@ Check against the expert's labels (2026-12-06):
   moves; stretch-shooting 4/5s count as bigs), so they are no longer out-of-sample.
 * A player's profile keeps the same primary archetype from one season to the next
   in 61 % of cases (single-season labels: 43 %) with the current set of roles.
+
+### Why lockdown defence rests on defensive RAPM
+
+Play-by-play does not record who guarded whom, so individual matchup defence cannot be measured.
+Year-to-year correlations of on/off differences (players with >= 600 defensive possessions in
+consecutive seasons, n = 273; 96 who changed team) show that opponent-based on/off numbers are noise
+at the player level: opponent FG% r = 0.04 (team changers 0.03), opponent points per possession
+r = 0.01 (0.06), opponent turnovers r = 0.17 (0.16). Steals and blocks per possession are stable
+(r = 0.65 and 0.80) but describe a style, not stopping power. The label therefore requires
+multi-season defensive RAPM with a 90 % interval that excludes zero.
+

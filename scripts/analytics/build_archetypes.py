@@ -88,13 +88,16 @@ PASSING_BIG_AST_PER100 = 6.0  # ~3.5 assists per game for a big playing 25-30 mi
 TOP_QUARTER = 0.75
 TALL_GUARD_MAX_CM = 201
 BENCH_START_SHARE = 0.30
+LOCKDOWN_MAX_ORAPM = 1.0     # with offensive RAPM at or above this, a proven defender is two-way instead
+Z_CI = 1.645                 # 90 % interval
+LOCKDOWN_MIN_DEF_POSS = 1500 # defensive possessions behind the RAPM estimate (about a full season)
 TRANSITION_PPS_K = 100       # shrinkage (in transition shots) for points per transition shot     # bench scorer: started fewer than 30 % of his games           # 3-and-D: defence better than 75 % of the position
 SELF_CREATED_MOVES = ("pullupjumpshot", "stepbackjumpshot", "floatingjumpshot")
 
 PRIORITY = [
     "Stretch big", "Passing big", "Rim runner", "Back-to-the-basket big",
     "Floor general", "Point forward", "Pure scorer", "3-and-D", "Shooter", "Off-the-dribble shooter", "Slasher",
-    "Pass-first guard", "Scoring guard", "Combo guard", "Hustler", "Role player",
+    "Pass-first guard", "Scoring guard", "Combo guard", "Lockdown defender", "Hustler", "Role player",
     "Two-way guard", "Two-way forward", "Two-way big", "Rim runner (secondary)",
 ]
 SPECIALTY_TAGS = ["Bench scorer", "Rim protector", "Glass cleaner", "Shot blocker", "Foul magnet",
@@ -103,7 +106,7 @@ PRIORITY += SPECIALTY_TAGS
 SECONDARY_ONLY = {"Rim runner (secondary)", *SPECIALTY_TAGS}
 # secondary label: another specific role first, then a specialty, then generic/impact labels
 SECONDARY_ORDER = [
-    "Stretch big", "Passing big", "Rim runner", "Rim runner (secondary)", "Back-to-the-basket big",
+    "Lockdown defender", "Stretch big", "Passing big", "Rim runner", "Rim runner (secondary)", "Back-to-the-basket big",
     "Floor general", "Point forward", "Pure scorer", "3-and-D", "Shooter", "Off-the-dribble shooter", "Slasher",
     "Pass-first guard", "Hustler", *SPECIALTY_TAGS,
     "Scoring guard", "Combo guard", "Two-way guard", "Two-way forward", "Two-way big",
@@ -306,7 +309,9 @@ def matches(r: dict) -> list[str]:
         "Passing big": big and r["ast_per100"] >= PASSING_BIG_AST_PER100,
         "Floor general": guard and r["ast_pct"] >= 0.25 and ratio >= 1.2,
         "Point forward": wing and r["ast_pct"] >= 0.24,
-        "Pure scorer": not big and r["usg_pct"] >= 0.24 and ratio < 0.9,
+        # scores much more than he creates for others: high usage, or a high scoring volume that does not
+        # come from catch-and-shoot threes (those are shooters)
+        "Pure scorer": not big and ratio < 0.9 and (r["usg_pct"] >= 0.24 or (r["z_pts_per100"] >= 1.0 and not shooter_style)),
         "3-and-D": not big and shooter_style and defensive,
         "Shooter": not big and shooter_style,
         "Slasher": not big and r["fg3a_rate"] < 0.45 and r["z_rim_rate"] > 0.5 and r["z_fta_rate"] > 0,
@@ -314,6 +319,12 @@ def matches(r: dict) -> list[str]:
         "Off-the-dribble shooter": not big and r["fg3a_rate"] >= 0.45 and r["assisted_share"] < 0.50,
         "Scoring guard": guard and r["usg_pct"] >= 0.18 and r["ast_pct"] < 0.17 and not shooter_style,
         "Combo guard": guard and r["ast_pct"] >= 0.17 and r["usg_pct"] >= 0.18,
+        # defence is the player's main value: top quarter of the position in defensive RAPM, the 90 %
+        # interval of defensive RAPM above zero over at least a season of possessions, usage below the
+        # position average and no clear offensive impact (a scorer who also defends is two-way)
+        "Lockdown defender": not big and r["drapm_pctile"] >= TOP_QUARTER and r["drapm_lo"] > 0
+                             and r["def_poss_rapm"] >= LOCKDOWN_MIN_DEF_POSS and r["z_usg_pct"] < 0
+                             and r["orapm"] < LOCKDOWN_MAX_ORAPM,
         "Two-way guard": guard and r["drapm"] >= 1.5 and r["rapm_lo"] > -1,
         "Two-way forward": wing and r["drapm"] >= 1.5 and r["rapm_lo"] > -1,
         "Two-way big": big and r["drapm"] >= 1.5 and r["rapm_lo"] > -1,
@@ -339,6 +350,8 @@ LOW_USAGE_LABELS = {"Hustler", "Role player"}
 
 def label(r: dict) -> tuple[str, str | None]:
     hits = matches(r)
+    if "Lockdown defender" in hits:
+        hits = [h for h in hits if not h.startswith("Two-way")]
     roles = [h for h in hits if h not in SECONDARY_ONLY and h not in LOW_USAGE_LABELS]
     specific = [h for h in roles if h not in GENERIC]
     if specific:
@@ -373,10 +386,10 @@ def build(connection) -> list[dict]:
     totals = load_season_totals(connection)
     seasons = sorted({s for _, s in totals})
     heights = dict(connection.execute("SELECT player_id, height_cm FROM players"))
-    rapm_season = {(p, s): (r, d, lo) for p, s, r, d, lo in connection.execute(
-        "SELECT player_id, season_id, rapm, drapm, rapm_ci_low FROM player_rapm WHERE scope = 'season'")}
-    rapm_multi = {p: (r, d, lo) for p, r, d, lo in connection.execute(
-        "SELECT player_id, rapm, drapm, rapm_ci_low FROM player_rapm WHERE scope = 'multi'")}
+    impact_sql = ("SELECT player_id, season_id, rapm, orapm, drapm, drapm_se, rapm_ci_low, def_poss "
+                  "FROM player_rapm WHERE scope = ?")
+    rapm_season = {(p, s): rest for p, s, *rest in connection.execute(impact_sql, ("season",))}
+    rapm_multi = {p: rest for p, _, *rest in connection.execute(impact_sql, ("multi",))}
 
     by_player = defaultdict(dict)
     for (player, season), counter in totals.items():
@@ -402,9 +415,10 @@ def build(connection) -> list[dict]:
                     continue
                 impact = rapm_season.get((player, as_of)) if scope == "season" else (
                     rapm_multi.get(player) if as_of == played[-1] else rapm_season.get((player, as_of)))
-                rapm, drapm, rapm_lo = impact or (0.0, 0.0, 0.0)
+                rapm, orapm, drapm, drapm_se, rapm_lo, def_poss_rapm = impact or (0.0, 0.0, 0.0, 99.0, 0.0, 0)
                 rows.append({"player_id": player, "as_of_season_id": as_of, "scope": scope, **features,
-                             "height_cm": heights.get(player), "rapm": rapm, "drapm": drapm, "rapm_lo": rapm_lo})
+                             "height_cm": heights.get(player), "rapm": rapm, "orapm": orapm, "drapm": drapm,
+                             "drapm_lo": drapm - Z_CI * drapm_se, "rapm_lo": rapm_lo, "def_poss_rapm": def_poss_rapm})
 
     # big style: rebounding and rim protection relative to all non-guard-sized players
     for scope in ("profile", "season"):
