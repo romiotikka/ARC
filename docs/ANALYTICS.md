@@ -23,6 +23,7 @@ Requires `numpy` (see `requirements.txt`). Tests: `py -m pytest tests/test_analy
 | 5 | `validate_analytics.py` | `stat_stabilization`, view `v_player_season_shrunk`, report `data/analytics_validation.json` |
 | 6 | `build_archetypes.py` | `player_archetypes`, view `v_player_archetype_current` |
 | 7 (separate, 1-2 h) | `analyze_synergy.py` | `synergy_pairs`, `synergy_player_partners`, report `data/synergy_report.json` |
+| 8 (separate, < 1 min) | `analyze_archetype_fit.py` | `archetype_fit`, `data/archetype_fit.json`, heatmap page `data/archetype_fit.html` |
 
 Each script has `--dry-run` (build and validate, write nothing). Each replaces only
 its own tables; `build_possessions.py` also drops `shot_tags`, which points at
@@ -249,4 +250,42 @@ new context. Individual deviations are not detectable with this data: a player i
 archetype. Single pair estimates have wide intervals; 52 of 173 pairs exclude 0 at 90 %, against
 about 17 expected by chance. `synergy_player_partners` is written but its values are shrunk to
 about 0 because cross-validation picked the largest penalty; do not use it for decisions.
+
+## Archetype fit (`archetype_fit`)
+
+`analyze_archetype_fit.py` is the descriptive counterpart of the synergy model. For every
+(own archetype, partner archetype) cell it compares a player's possessions with at least one teammate
+of the partner archetype on the floor against his possessions without one:
+
+- impact: lineup result beyond the RAPM of the ten players (cross-fitted residuals: each game's
+  residual comes from a players-only RAPM that never saw that game), per 100 possessions, offense,
+  defense (points prevented) and net;
+- role: the player's own field-goal attempts, threes, rim attempts and assists per 100 offensive
+  possessions.
+
+Intervals are 90 % from a game bootstrap; cells need 3,000 possessions with and without. The page
+`data/archetype_fit.html` shows the matrix for each measure, with the synergy model's pair effect
+alongside.
+
+First run (2026-12-07, 242 cells, 200 resamples):
+
+| Check | Result |
+|---|---|
+| net impact cells with an interval excluding 0 | 33 (about 24 by chance) |
+| A with B vs B with A, net | r = 0.31 |
+| agreement with the synergy model's pair effects, net | r = 0.70, same sign 78 % |
+| role cells with an interval excluding 0 | shots 111, threes 111, rim 87, assists 91 |
+
+Individual level (one player and one partner archetype over the player's career, at least 300
+possessions with and without in each half, 1,193 pairs; odd vs even games):
+
+| Measure | r | Player's own part (cell average removed), r |
+|---|---|---|
+| impact: net / offense / defense | -0.08 / -0.13 / -0.03 | -0.13 / -0.14 / -0.04 |
+| role: shots / threes / rim / assists | 0.40 / 0.37 / 0.24 / 0.30 | 0.34 / 0.34 / 0.22 / 0.24 |
+
+Reading: how much a partner archetype helps is an archetype-level effect that the raw with/without
+numbers and the synergy model agree on; a single player's impact difference with a partner archetype
+does not repeat (noise). What does repeat at the player level is the change in his role: how much he
+shoots, from where and how much he passes next to each partner archetype.
 

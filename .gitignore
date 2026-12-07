@@ -28,5 +28,7 @@ data/*.db-shm
 data/identity_report.json
 data/analytics_validation.json
 data/synergy_report.json
+data/archetype_fit.json
+data/archetype_fit.html
 logs/*.json
 logs/*.log

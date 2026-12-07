@@ -1527,3 +1527,30 @@ CREATE TABLE IF NOT EXISTS synergy_player_partners (
     PRIMARY KEY (player_id, partner_archetype, side),
     FOREIGN KEY (player_id) REFERENCES players(player_id)
 );
+
+-- Archetype fit (scripts/analytics/analyze_archetype_fit.py): a player of own_archetype with at least one
+-- teammate of partner_archetype on the floor vs without one. net/off/def: lineup result beyond the ten
+-- players' RAPM, per 100 possessions (def = points prevented); fga/fg3a/rim/ast: the player's own counts
+-- per 100 offensive possessions. *_se: game-bootstrap standard error. model_net: synergy_pairs net effect.
+CREATE TABLE IF NOT EXISTS archetype_fit (
+    own_archetype TEXT NOT NULL,
+    partner_archetype TEXT NOT NULL,
+    possessions_with REAL NOT NULL,
+    possessions_without REAL NOT NULL,
+    net_diff REAL,
+    net_se REAL,
+    off_diff REAL,
+    off_se REAL,
+    def_diff REAL,
+    def_se REAL,
+    fga_diff REAL,
+    fga_se REAL,
+    fg3a_diff REAL,
+    fg3a_se REAL,
+    rim_diff REAL,
+    rim_se REAL,
+    ast_diff REAL,
+    ast_se REAL,
+    model_net REAL,
+    PRIMARY KEY (own_archetype, partner_archetype)
+);
