@@ -64,7 +64,7 @@ def log(message: str) -> None:
 def load(connection):
     lineup_players = load_lineup_players(connection)
     parts = dict(connection.execute("SELECT possession_id, COUNT(*) FROM possession_segments GROUP BY possession_id"))
-    rows, segment_ids, by_possession = [], [], defaultdict(list)
+    rows, segment_ids, offense_teams, by_possession = [], [], [], defaultdict(list)
     for segment, game_id, season, home, possession_id, offense, off_lineup, def_lineup, points, first, last in connection.execute(
         """SELECT s.possession_segment_id, p.game_id, g.season_id, g.home_team_id, p.possession_id, p.offense_team_id,
                   s.offense_lineup_id, s.defense_lineup_id, s.points, s.start_action_number, s.end_action_number
@@ -81,6 +81,7 @@ def load(connection):
         rows.append((game_id, season, int(str(offense) == str(home)), tuple(off), tuple(dfn),
                      100.0 * points / weight, weight))
         segment_ids.append(segment)
+        offense_teams.append(offense)
     # the shooter's and passer's own counts per segment row
     role = defaultdict(lambda: np.zeros(len(ROLE)))
     for possession_id, action, player, zone, made, assist_player in connection.execute(
@@ -96,7 +97,7 @@ def load(connection):
         counts[2] += zone == "rim"
         if made and assist_player:
             role[(row, assist_player)][3] += 1
-    return rows, role
+    return rows, role, offense_teams
 
 
 def cross_fitted_residuals(base: Base) -> np.ndarray:
@@ -394,7 +395,7 @@ def main() -> int:
     connection = connect(args.database, read_only=args.dry_run)
 
     log("loading segments, shots and archetypes")
-    rows, role = load(connection)
+    rows, role, _ = load(connection)
     labels, _, _ = load_labels(connection)
     base = Base(rows)
     log(f"  {len(rows)} segments, {base.n} players, {len(base.unique_games)} games")

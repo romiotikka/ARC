@@ -30,5 +30,6 @@ data/analytics_validation.json
 data/synergy_report.json
 data/archetype_fit.json
 data/archetype_fit.html
+data/role_prediction_report.json
 logs/*.json
 logs/*.log

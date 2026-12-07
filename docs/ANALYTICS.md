@@ -24,6 +24,7 @@ Requires `numpy` (see `requirements.txt`). Tests: `py -m pytest tests/test_analy
 | 6 | `build_archetypes.py` | `player_archetypes`, view `v_player_archetype_current` |
 | 7 (separate, 1-2 h) | `analyze_synergy.py` | `synergy_pairs`, `synergy_player_partners`, report `data/synergy_report.json` |
 | 8 (separate, < 1 min) | `analyze_archetype_fit.py` | `archetype_fit`, `data/archetype_fit.json`, heatmap page `data/archetype_fit.html` |
+| 9 (separate, about 10 min) | `test_role_prediction.py` | report `data/role_prediction_report.json` (a test; no tables) |
 
 Each script has `--dry-run` (build and validate, write nothing). Each replaces only
 its own tables; `build_possessions.py` also drops `shot_tags`, which points at
@@ -243,13 +244,18 @@ Floor general + Rim runner +2.2 (+1.5 .. +3.0), Floor general + Pure scorer +1.9
 3-and-D + Rim runner +1.8 (+1.0 .. +2.6); weakest: Role player + Stretch big -1.7 (-2.4 .. -1.0),
 3-and-D + Shooter -1.5 (-2.3 .. -0.7), Combo guard + Shooter -1.3 (-2.1 .. -0.5).
 
-Reading: archetype pairs carry real signal that transfers to new seasons, but only when the
-players' current archetype is known. Last season's label alone does not predict synergy (roles
-change, imports have no history), so for scouting the archetype must be estimated for the player's
-new context. Individual deviations are not detectable with this data: a player is treated as his
-archetype. Single pair estimates have wide intervals; 52 of 173 pairs exclude 0 at 90 %, against
-about 17 expected by chance. `synergy_player_partners` is written but its values are shrunk to
-about 0 because cross-validation picked the largest penalty; do not use it for decisions.
+Reading (revised 2026-12-07 after the role-prediction test below): every test that uses labels
+from the same season as the outcome (5-fold CV, permutation, forward with labels as of the target
+season) can be inflated by leakage: a season's labels are computed from the same games whose results
+are predicted, so a player's good or bad stretch moves both his label and the outcome. The permutation
+test does not guard against this. The leak-free test is labels from earlier seasons only: -0.1 over all
+lineups, but +3.8 (-0.8 .. +8.6) on lineups where at least 8 of the 10 players have a label from an
+earlier season (44,434 segments). Synergy is therefore plausible and the direction is consistent across
+methods, but not yet proven out of sample; more seasons and leagues are needed. Individual deviations
+are not detectable with this data: a player is treated as his archetype. Single pair estimates have
+wide intervals; 52 of 173 pairs exclude 0 at 90 %, against about 17 expected by chance.
+`synergy_player_partners` is written but its values are shrunk to about 0 because cross-validation
+picked the largest penalty; do not use it for decisions.
 
 ## Archetype fit (`archetype_fit`)
 
@@ -288,4 +294,38 @@ Reading: how much a partner archetype helps is an archetype-level effect that th
 numbers and the synergy model agree on; a single player's impact difference with a partner archetype
 does not repeat (noise). What does repeat at the player level is the change in his role: how much he
 shoots, from where and how much he passes next to each partner archetype.
+
+## Role prediction test (`test_role_prediction.py`)
+
+Question: does predicting a player's role for a new season make lineup synergy predictable in advance?
+For each target season, using only earlier seasons: role profile (shots, threes, rim attempts,
+assists per 100 offensive possessions, recency weight 0.6, shrunk), plus the player's shift with each
+partner archetype (shrunk to his archetype's average shift) times the change in how often he is on the
+floor with that partner (from the season's lineups, or estimated from the roster and teammates' earlier
+minutes). Synergy model: RAPM + interactions of 13 style features for every pair on the floor.
+
+First run (2026-12-07, 200 resamples; gains in CV MSE over players-only RAPM, interaction penalty 2e7):
+
+| Inputs (model trained on the same kind of inputs) | All lineups | Lineups with >= 80 % players with history |
+|---|---|---|
+| B: last season's profile | +0.4 (-1.6 .. +2.1) | +4.0 (-1.4 .. +7.9) |
+| C: predicted role, lineups version | +0.3 (-1.9 .. +2.4) | +3.9 (-1.3 .. +8.9) |
+| C: predicted role, roster version | +0.3 (-1.7 .. +2.3) | +3.9 (-0.1 .. +8.1) |
+| D: profile as of the target season (leaks) | +5.7 (+3.8 .. +7.8) | +7.8 (+2.8 .. +12.2) |
+
+Role accuracy (players with history and >= 500 offensive possessions in the target season, n = 402):
+predicting the change of role from partner shifts correlates only weakly with the actual change
+(r = 0.11 shots, 0.14 threes, 0.02 rim attempts, 0.17 assists) and overshoots it (slope 0.2-0.4), so
+the predicted role is slightly less accurate than last season's role unchanged (mean absolute error,
+shots per 100: 2.40 vs 2.25).
+
+A model trained on same-season profiles and applied to last season's profiles does clearly worse than
+RAPM alone (-2.8 .. -7.9): same-season profiles carry information about that season's results, which is
+why D is not a usable upper bound and why same-season label tests overstate synergy (see Synergy).
+
+Reading: partners explain little of how a player's role changes from one season to the next (minutes,
+team and development matter more); the predicted role adds nothing over last season's profile. For
+lineups of players with history, last season's profile gives a positive but not yet significant gain
+(about +4). Next: more seasons and leagues, and labels computed without the target games for a
+leak-free in-season test.
 
