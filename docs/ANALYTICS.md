@@ -22,6 +22,7 @@ Requires `numpy` (see `requirements.txt`). Tests: `py -m pytest tests/test_analy
 | 4 | `build_rapm.py` | `player_rapm` |
 | 5 | `validate_analytics.py` | `stat_stabilization`, view `v_player_season_shrunk`, report `data/analytics_validation.json` |
 | 6 | `build_archetypes.py` | `player_archetypes`, view `v_player_archetype_current` |
+| 7 (separate, 1-2 h) | `analyze_synergy.py` | `synergy_pairs`, `synergy_player_partners`, report `data/synergy_report.json` |
 
 Each script has `--dry-run` (build and validate, write nothing). Each replaces only
 its own tables; `build_possessions.py` also drops `shot_tags`, which points at
@@ -204,4 +205,48 @@ at the player level: opponent FG% r = 0.04 (team changers 0.03), opponent points
 r = 0.01 (0.06), opponent turnovers r = 0.17 (0.16). Steals and blocks per possession are stable
 (r = 0.65 and 0.80) but describe a style, not stopping power. The label therefore requires
 multi-season defensive RAPM with a 90 % interval that excludes zero.
+
+## Synergy (`synergy_pairs`, `synergy_player_partners`)
+
+`analyze_synergy.py` extends the RAPM model with archetype pairs: for every possession segment,
+each unordered pair of primary archetypes among the attackers gets an offense column and each pair
+among the defenders a defense column. A pair effect is what the pair adds (points per 100
+possessions) beyond the two players' own RAPM. Pair effects have their own ridge penalty, so a pair
+with little evidence stays near 0 (no synergy).
+
+Individual deviations: one column per (player, archetype of a teammate, side). It measures whether a
+player does better or worse with that kind of teammate than his archetype does on average; shrunk
+towards 0 with its own penalty and fitted with LSQR (column scaling gives each block its penalty).
+
+Validation in the run (all out of sample, whole games held out):
+
+- gain of player + pair model over the player-only model, 90 % interval from a game bootstrap;
+- permutation test: labels shuffled between players of the same season;
+- the same with impact-based labels (Two-way, Lockdown defender come from RAPM) replaced;
+- forward test: train on earlier seasons, test on the next one, with labels from earlier seasons
+  only and with labels as of the target season.
+
+Results of the full run (2026-12-07: 499 shuffles, 1000 bootstrap resamples, 63 min):
+
+| Test | Gain in CV MSE (90 % CI) |
+|---|---|
+| pairs over players (5-fold) | +3.4 (+1.3 .. +5.4), 3.6 % of what RAPM adds over intercepts |
+| permutation, 499 shuffles | shuffled mean -0.4, max +2.1; p = 0.002 |
+| without impact labels | +2.7 (+0.8 .. +4.9); permutation p = 0.008 (124 shuffles) |
+| forward, labels as of target season | +5.6 (+3.1 .. +7.8); without impact labels +4.9 (+2.5 .. +7.2) |
+| forward, labels from earlier seasons only | -0.1 (-2.0 .. +1.9) |
+| individual deviations over pairs | none at any penalty (best +0.00, CI -0.03 .. +0.03) |
+
+Strongest pairs with at least 3,000 possessions on each side (net per 100, 90 % CI):
+Floor general + Rim runner +2.2 (+1.5 .. +3.0), Floor general + Pure scorer +1.9 (+1.1 .. +2.7),
+3-and-D + Rim runner +1.8 (+1.0 .. +2.6); weakest: Role player + Stretch big -1.7 (-2.4 .. -1.0),
+3-and-D + Shooter -1.5 (-2.3 .. -0.7), Combo guard + Shooter -1.3 (-2.1 .. -0.5).
+
+Reading: archetype pairs carry real signal that transfers to new seasons, but only when the
+players' current archetype is known. Last season's label alone does not predict synergy (roles
+change, imports have no history), so for scouting the archetype must be estimated for the player's
+new context. Individual deviations are not detectable with this data: a player is treated as his
+archetype. Single pair estimates have wide intervals; 52 of 173 pairs exclude 0 at 90 %, against
+about 17 expected by chance. `synergy_player_partners` is written but its values are shrunk to
+about 0 because cross-validation picked the largest penalty; do not use it for decisions.
 

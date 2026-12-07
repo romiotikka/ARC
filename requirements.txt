@@ -1,5 +1,6 @@
 python-dotenv>=1.0
 numpy>=1.26          # analytics layer (RAPM, validation)
+scipy>=1.11          # synergy analysis (sparse models)
 
 # Development / tests
 pytest>=8.0

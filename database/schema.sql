@@ -1495,3 +1495,35 @@ JOIN players p ON p.player_id = a.player_id
 WHERE a.scope = 'profile'
   AND a.as_of_season_id = (SELECT MAX(b.as_of_season_id) FROM player_archetypes b
                            WHERE b.player_id = a.player_id AND b.scope = 'profile');
+
+-- Archetype synergy (scripts/analytics/analyze_synergy.py). Effects are points per 100 possessions
+-- beyond the players' individual RAPM; positive = better for the lineup (def_effect: fewer points allowed).
+-- Intervals: estimate -/+ 1.645 * game-bootstrap SE (90 %).
+CREATE TABLE IF NOT EXISTS synergy_pairs (
+    archetype_a TEXT NOT NULL,
+    archetype_b TEXT NOT NULL,
+    off_effect REAL NOT NULL,
+    def_effect REAL NOT NULL,
+    net_effect REAL NOT NULL,
+    off_se REAL,
+    def_se REAL,
+    net_se REAL,
+    net_ci_low REAL,
+    net_ci_high REAL,
+    off_possessions REAL NOT NULL,
+    def_possessions REAL NOT NULL,
+    PRIMARY KEY (archetype_a, archetype_b)
+);
+
+-- A player's deviation from his archetype when sharing the floor with a teammate of partner_archetype
+-- (side 'off' or 'def'), shrunk towards 0 = behaves like his archetype.
+CREATE TABLE IF NOT EXISTS synergy_player_partners (
+    player_id INTEGER NOT NULL,
+    partner_archetype TEXT NOT NULL,
+    side TEXT NOT NULL,
+    deviation REAL NOT NULL,
+    se REAL,
+    possessions REAL NOT NULL,
+    PRIMARY KEY (player_id, partner_archetype, side),
+    FOREIGN KEY (player_id) REFERENCES players(player_id)
+);

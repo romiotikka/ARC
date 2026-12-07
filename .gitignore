@@ -27,5 +27,6 @@ data/*.db-wal
 data/*.db-shm
 data/identity_report.json
 data/analytics_validation.json
+data/synergy_report.json
 logs/*.json
 logs/*.log
