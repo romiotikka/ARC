@@ -19,12 +19,14 @@ Requires `numpy` (see `requirements.txt`). Tests: `py -m pytest tests/test_analy
 | 1 | `build_possessions.py` | `possessions`, `possession_segments` |
 | 2 | `build_shot_tags.py` | `shot_tags` |
 | 3 | `build_player_stats.py` | `player_game_stats`, `team_game_stats`; views `v_player_team_season`, `v_player_season`, `v_player_season_rates`, `v_player_on_off`, `v_team_season`, `v_player_season_shooting` |
-| 4 | `build_rapm.py` | `player_rapm` |
-| 5 | `validate_analytics.py` | `stat_stabilization`, view `v_player_season_shrunk`, report `data/analytics_validation.json` |
-| 6 | `build_archetypes.py` | `player_archetypes`, view `v_player_archetype_current` |
-| 7 (separate, 1-2 h) | `analyze_synergy.py` | `synergy_pairs`, `synergy_player_partners`, report `data/synergy_report.json` |
-| 8 (separate, < 1 min) | `analyze_archetype_fit.py` | `archetype_fit`, `data/archetype_fit.json`, heatmap page `data/archetype_fit.html` |
-| 9 (separate, about 10 min) | `test_role_prediction.py` | report `data/role_prediction_report.json` (a test; no tables) |
+| 4 | `build_assists.py` | `assist_links`, `player_game_playmaking`, `assist_pairs`; view `v_player_season_playmaking`; report `data/assist_report.json` |
+| 5 | `build_rapm.py` | `player_rapm` |
+| 6 | `validate_analytics.py` | `stat_stabilization`, view `v_player_season_shrunk`, report `data/analytics_validation.json` |
+| 7 | `build_archetypes.py` | `player_archetypes`, view `v_player_archetype_current` |
+| 8 (separate, 1-2 h) | `analyze_synergy.py` | `synergy_pairs`, `synergy_player_partners`, report `data/synergy_report.json` |
+| 9 (separate, < 1 min) | `analyze_archetype_fit.py` | `archetype_fit`, `data/archetype_fit.json`, heatmap page `data/archetype_fit.html` |
+| 10 (separate, about 10 min) | `test_role_prediction.py` | report `data/role_prediction_report.json` (a test; no tables) |
+| 11 (separate, about 15 min) | `test_synergy_split_half.py` | report `data/synergy_split_half_report.json` (a test; no tables) |
 
 Each script has `--dry-run` (build and validate, write nothing). Each replaces only
 its own tables; `build_possessions.py` also drops `shot_tags`, which points at
@@ -95,6 +97,51 @@ events while on the floor (`*_on`), which are the denominators of the rate stats
 
 Team four factors (`v_team_season`): eFG%, TOV% (per possession), ORB%, FT rate
 (FTM / FGA), offense and defense.
+
+## Assists: who assisted whom (`assist_links`, `assist_pairs`)
+
+Every assist is linked to the basket it set up through the assist event's `previousAction`
+(2026-12-11 on the ELBL snapshot: 43,423 of 43,423 linked; per player-game identical to the box score).
+90 % go to field goals; 10 % to free throws: the passer is credited when the shooter is fouled and
+scores from the line, and LiveStats links those to the first made free throw of a 2- or 3-shot trip.
+Assist points = the basket's points, or the made free throws of that trip (and-ones are not assist
+points); 2.33 points per assist.
+
+`v_player_season_playmaking` (per 100 offensive possessions, shrunk like `v_player_season_shrunk`):
+
+| Stat | Definition | k (split half) | Year to year r |
+|---|---|---|---|
+| `ast_pts_per100` | points from his assists | 117 poss | 0.85 |
+| `points_created_per100` | own points + assist points (an assisted basket counts for both players) | 109 poss | 0.74 |
+| `ast_3pt_share`, `ast_rim_share` | where his field-goal assists end up | 55 / 79 assists | 0.34 / 0.21 |
+| `assisted_pts_share` | share of his own points that were assisted (free-throw trips included) | 30 pts | 0.76 |
+| `pts_per_ast`, `ast_corner3_share`, `ast_ft_share`, `ast_transition_share` | descriptive, unshrunk | | |
+| `teammates_assisted`, `top_target_share` | how many teammates he assisted; share of his assists to the most frequent one | | |
+
+Volume (assist points) is as stable as AST%; where the assists go (threes vs rim) is much less
+stable from season to season, i.e. it depends on the teammates.
+
+### Passer-scorer chemistry (`assist_pairs`)
+
+Per team-season and ordered pair, `assists(A -> B) ~ Poisson(shared_off_poss * exp(passer_A + scorer_B))`:
+the passer effect is how much A assists anybody, the scorer effect how much B finishes anybody's
+passes, and the shared offensive possessions (from the lineups) how long they are on the floor together.
+`chemistry` is the ratio of actual to expected assists, shrunk towards 1 by empirical Bayes
+(multipliers Gamma(s, s), s from the league's over-dispersion: `(assists + s) / (expected + s)`).
+
+First run (2026-12-11, ELBL, 90 team-seasons, 17,149 pairs):
+
+| Check | Result |
+|---|---|
+| over-dispersion beyond the passer and scorer effects | chi2 / df 1.06: chemistry multiplier SD 0.14 (s = 50 assists) |
+| split half (whole games, one draw per game, model fitted in each half; >= 3 expected per half) | r = 0.11 (90 % CI 0.06 .. 0.15), 1,305 pairs; same pipeline on data simulated without chemistry: r = 0.00 |
+| season to season (same pair and team, >= 5 expected each season) | r = 0.16 (-0.00 .. 0.28), 215 pairs |
+
+Reading: pairs that find each other more (or less) often than the two players' tendencies predict do
+exist, but the effect is small (about +/- 14 %) and a single pair's season is mostly noise: with 25
+expected assists the shrunk value keeps only a third of the observed deviation. Use `chemistry`, not
+`chemistry_raw`. Open question: how much of it is role complementarity (e.g. a passing guard and a rim
+runner) rather than chemistry between the two players.
 
 ## Shrinkage (`v_player_season_shrunk`)
 
@@ -329,3 +376,28 @@ lineups of players with history, last season's profile gives a positive but not 
 (about +4). Next: more seasons and leagues, and labels computed without the target games for a
 leak-free in-season test.
 
+## Leak-free in-season synergy test (`test_synergy_split_half.py`)
+
+Games of each season are split alternately by date into halves A and B. Archetypes are rebuilt
+from one half only (profiles pool earlier seasons' games of the same half), without RAPM, so the
+impact-based labels are off. Each possession is then modelled with the labels built from the other
+half, so a label never saw the game it helps predict. Same model and 5-fold game CV as
+`analyze_synergy.py` (pair penalty 20,000).
+
+Results (2026-12-12, 1,000 bootstrap resamples, 199 label shuffles):
+
+| Labels | Gain over players-only RAPM (90 % CI) |
+|---|---|
+| other half (leak-free) | +1.2 (-0.9 .. +3.0); permutation p = 0.05 (shuffled mean -0.3, 95th percentile +0.8) |
+| same half (leaky) | +1.6 (-0.1 .. +3.4) |
+| all games, no RAPM (leaky) | +1.9 (-0.2 .. +3.9) |
+| current labels, with RAPM-based archetypes (leaky) | +3.4 (+1.2 .. +5.5) |
+
+A label built from half the games agrees with the other half's label for 59 % of player-seasons.
+
+Reading: the +3.4 of the original test splits roughly into +1.5 from the RAPM-based archetypes
+(Two-way, Lockdown defender carry the players' own results), about +0.4 from same-season style
+labels, and about +1.2 that survives a leak-free test. The leak-free gain beats 95 % of label
+shuffles (p = 0.05) but its interval still includes 0: archetype synergy is probably real and small
+(about a third of the first estimate), and half-season labels are noisy, which biases this test
+towards zero. More seasons and leagues will settle it.
