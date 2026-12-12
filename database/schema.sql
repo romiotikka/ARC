@@ -1468,6 +1468,138 @@ LEFT JOIN stat_stabilization k10 ON k10.league_id = s.league_id AND k10.stat = '
 LEFT JOIN stat_stabilization k11 ON k11.league_id = s.league_id AND k11.stat = 'stl_pct'
 LEFT JOIN stat_stabilization k12 ON k12.league_id = s.league_id AND k12.stat = 'blk_pct';
 
+-- Who assisted whom (scripts/analytics/build_assists.py). One row per assist, linked to the basket
+-- through the assist's previousAction. kind = 'fg' or 'ft' (shooter fouled, made free throws);
+-- points = the basket's points, or the made free throws of the trip (and-ones not included).
+CREATE TABLE IF NOT EXISTS assist_links (
+    assist_event_id INTEGER PRIMARY KEY,
+    game_id TEXT NOT NULL,
+    league_id INTEGER NOT NULL,
+    season_id INTEGER NOT NULL,
+    team_id INTEGER NOT NULL,
+    possession_id INTEGER,
+    passer_id INTEGER NOT NULL,
+    scorer_id INTEGER NOT NULL,
+    target_event_id INTEGER NOT NULL,         -- the made shot or the first made free throw
+    kind TEXT NOT NULL,                       -- fg / ft
+    shot_type TEXT NOT NULL,                  -- 2pt / 3pt / ft
+    zone TEXT,                                -- shot_tags zone, or 'ft'
+    shot_subtype TEXT,
+    points INTEGER NOT NULL,
+    is_transition INTEGER NOT NULL DEFAULT 0,
+    seconds_into_possession REAL,
+    is_garbage_time INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (assist_event_id) REFERENCES events(event_id),
+    FOREIGN KEY (game_id) REFERENCES games(game_id),
+    FOREIGN KEY (passer_id) REFERENCES players(player_id),
+    FOREIGN KEY (scorer_id) REFERENCES players(player_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_assist_links_passer ON assist_links (passer_id, season_id);
+CREATE INDEX IF NOT EXISTS idx_assist_links_scorer ON assist_links (scorer_id, season_id);
+
+-- Per player and game: assists given by type and zone, assist points, assists received.
+-- pts and off_poss are copied from player_game_stats (every player-game is present).
+CREATE TABLE IF NOT EXISTS player_game_playmaking (
+    game_id TEXT NOT NULL,
+    player_id INTEGER NOT NULL,
+    team_id INTEGER NOT NULL,
+    league_id INTEGER NOT NULL,
+    season_id INTEGER NOT NULL,
+    pts INTEGER NOT NULL DEFAULT 0,
+    off_poss INTEGER NOT NULL DEFAULT 0,
+    ast INTEGER NOT NULL DEFAULT 0,
+    ast_fg INTEGER NOT NULL DEFAULT 0,
+    ast_ft INTEGER NOT NULL DEFAULT 0,
+    ast_pts INTEGER NOT NULL DEFAULT 0,       -- points scored from his assists
+    ast_3pt INTEGER NOT NULL DEFAULT 0,
+    ast_rim INTEGER NOT NULL DEFAULT 0,
+    ast_paint INTEGER NOT NULL DEFAULT 0,
+    ast_midrange INTEGER NOT NULL DEFAULT 0,
+    ast_corner3 INTEGER NOT NULL DEFAULT 0,
+    ast_above_break3 INTEGER NOT NULL DEFAULT 0,
+    ast_transition INTEGER NOT NULL DEFAULT 0,
+    ast_received INTEGER NOT NULL DEFAULT 0,  -- his baskets / free-throw trips that were assisted
+    ast_pts_received INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (game_id, player_id),
+    FOREIGN KEY (game_id) REFERENCES games(game_id),
+    FOREIGN KEY (player_id) REFERENCES players(player_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_player_game_playmaking_player ON player_game_playmaking (player_id, season_id);
+
+-- Passer -> scorer per team-season. expected_assists = shared_off_poss * exp(passer + scorer effect)
+-- (Poisson model fitted per team-season); chemistry = (assists + s) / (expected + s), shrunk towards 1
+-- by the league's over-dispersion; chemistry_raw = assists / expected. 1.2 = 20 % more than expected.
+CREATE TABLE IF NOT EXISTS assist_pairs (
+    league_id INTEGER NOT NULL,
+    season_id INTEGER NOT NULL,
+    team_id INTEGER NOT NULL,
+    passer_id INTEGER NOT NULL,
+    scorer_id INTEGER NOT NULL,
+    shared_off_poss INTEGER NOT NULL,
+    assists INTEGER NOT NULL,
+    ast_pts INTEGER NOT NULL,
+    ast_3pt INTEGER NOT NULL,
+    ast_rim INTEGER NOT NULL,
+    expected_assists REAL NOT NULL,
+    chemistry REAL NOT NULL,
+    chemistry_raw REAL,
+    PRIMARY KEY (league_id, season_id, team_id, passer_id, scorer_id),
+    FOREIGN KEY (passer_id) REFERENCES players(player_id),
+    FOREIGN KEY (scorer_id) REFERENCES players(player_id)
+);
+
+-- Playmaking per player-season, rates per 100 offensive possessions; shrunk with stat_stabilization
+-- like v_player_season_shrunk (*_raw unshrunk, *_reliability = n / (n + k)).
+-- points_created = own points + assist points (an assisted basket counts for both players).
+CREATE VIEW IF NOT EXISTS v_player_season_playmaking AS
+WITH s AS (
+    SELECT player_id, league_id, season_id, GROUP_CONCAT(DISTINCT team_id) AS team_ids, COUNT(*) AS games,
+           SUM(pts) AS pts, SUM(off_poss) AS off_poss, SUM(ast) AS ast, SUM(ast_fg) AS ast_fg, SUM(ast_ft) AS ast_ft,
+           SUM(ast_pts) AS ast_pts, SUM(ast_3pt) AS ast_3pt, SUM(ast_rim) AS ast_rim, SUM(ast_paint) AS ast_paint,
+           SUM(ast_midrange) AS ast_midrange, SUM(ast_corner3) AS ast_corner3,
+           SUM(ast_above_break3) AS ast_above_break3, SUM(ast_transition) AS ast_transition,
+           SUM(ast_received) AS ast_received, SUM(ast_pts_received) AS ast_pts_received
+    FROM player_game_playmaking GROUP BY player_id, league_id, season_id
+), targets AS (
+    SELECT passer_id, league_id, season_id, COUNT(*) AS teammates_assisted,
+           1.0 * MAX(assists) / NULLIF(SUM(assists), 0) AS top_target_share
+    FROM assist_pairs WHERE assists > 0 GROUP BY passer_id, league_id, season_id
+)
+SELECT
+    s.player_id, p.canonical_name AS player, s.league_id, s.season_id, s.team_ids, s.games, s.off_poss,
+    s.pts, s.ast, s.ast_fg, s.ast_ft, s.ast_pts, s.pts + s.ast_pts AS points_created,
+    1.0 * s.ast_pts / NULLIF(s.ast, 0) AS pts_per_ast,
+    100.0 * s.ast / NULLIF(s.off_poss, 0) AS ast_per100,
+    100.0 * s.ast_pts / NULLIF(s.off_poss, 0) AS ast_pts_per100_raw,
+    100.0 * (s.ast_pts + COALESCE(k0.k_stabilization, 0) * k0.league_mean) / NULLIF(s.off_poss + COALESCE(k0.k_stabilization, 0), 0) AS ast_pts_per100,
+    1.0 * s.off_poss / NULLIF(s.off_poss + COALESCE(k0.k_stabilization, 0), 0) AS ast_pts_per100_reliability,
+    100.0 * (s.pts + s.ast_pts) / NULLIF(s.off_poss, 0) AS points_created_per100_raw,
+    100.0 * (s.pts + s.ast_pts + COALESCE(k1.k_stabilization, 0) * k1.league_mean) / NULLIF(s.off_poss + COALESCE(k1.k_stabilization, 0), 0) AS points_created_per100,
+    1.0 * s.off_poss / NULLIF(s.off_poss + COALESCE(k1.k_stabilization, 0), 0) AS points_created_per100_reliability,
+    1.0 * s.ast_3pt / NULLIF(s.ast_fg, 0) AS ast_3pt_share_raw,
+    (s.ast_3pt + COALESCE(k2.k_stabilization, 0) * k2.league_mean) / NULLIF(s.ast_fg + COALESCE(k2.k_stabilization, 0), 0) AS ast_3pt_share,
+    1.0 * s.ast_fg / NULLIF(s.ast_fg + COALESCE(k2.k_stabilization, 0), 0) AS ast_3pt_share_reliability,
+    1.0 * s.ast_rim / NULLIF(s.ast_fg, 0) AS ast_rim_share_raw,
+    (s.ast_rim + COALESCE(k3.k_stabilization, 0) * k3.league_mean) / NULLIF(s.ast_fg + COALESCE(k3.k_stabilization, 0), 0) AS ast_rim_share,
+    1.0 * s.ast_fg / NULLIF(s.ast_fg + COALESCE(k3.k_stabilization, 0), 0) AS ast_rim_share_reliability,
+    1.0 * s.ast_corner3 / NULLIF(s.ast_fg, 0) AS ast_corner3_share,
+    1.0 * s.ast_ft / NULLIF(s.ast, 0) AS ast_ft_share,
+    1.0 * s.ast_transition / NULLIF(s.ast_fg, 0) AS ast_transition_share,
+    1.0 * s.ast_pts_received / NULLIF(s.pts, 0) AS assisted_pts_share_raw,
+    (s.ast_pts_received + COALESCE(k4.k_stabilization, 0) * k4.league_mean) / NULLIF(s.pts + COALESCE(k4.k_stabilization, 0), 0) AS assisted_pts_share,
+    1.0 * s.pts / NULLIF(s.pts + COALESCE(k4.k_stabilization, 0), 0) AS assisted_pts_share_reliability,
+    t.teammates_assisted, t.top_target_share
+FROM s
+JOIN players p ON p.player_id = s.player_id
+LEFT JOIN targets t ON t.passer_id = s.player_id AND t.league_id = s.league_id AND t.season_id = s.season_id
+LEFT JOIN stat_stabilization k0 ON k0.league_id = s.league_id AND k0.stat = 'ast_pts_per_poss'
+LEFT JOIN stat_stabilization k1 ON k1.league_id = s.league_id AND k1.stat = 'points_created_per_poss'
+LEFT JOIN stat_stabilization k2 ON k2.league_id = s.league_id AND k2.stat = 'ast_3pt_share'
+LEFT JOIN stat_stabilization k3 ON k3.league_id = s.league_id AND k3.stat = 'ast_rim_share'
+LEFT JOIN stat_stabilization k4 ON k4.league_id = s.league_id AND k4.stat = 'assisted_pts_share';
+
 -- Player archetypes (scripts/analytics/build_archetypes.py).
 -- scope = 'profile': pooled over all seasons up to as_of_season_id (older seasons down-weighted);
 -- scope = 'season': that season alone. position_group is the functional position (guard / wing / big).

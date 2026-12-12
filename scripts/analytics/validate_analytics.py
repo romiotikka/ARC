@@ -60,6 +60,15 @@ STATS = {
     "plus_minus_per_poss": (lambda r: r["team_pts_on"] - r["opp_pts_on"],
                             lambda r: (r["off_poss"] + r["def_poss"]) / 2.0, "possessions"),
 }
+# from player_game_playmaking (scripts/analytics/build_assists.py), when it exists
+PLAYMAKING_STATS = {
+    "ast_pts_per_poss":        (lambda r: r["ast_pts"], lambda r: r["off_poss"], "offensive possessions"),
+    "points_created_per_poss": (lambda r: r["pts"] + r["ast_pts"], lambda r: r["off_poss"], "offensive possessions"),
+    "ast_3pt_share":           (lambda r: r["ast_3pt"], lambda r: r["ast_fg"], "field-goal assists"),
+    "ast_rim_share":           (lambda r: r["ast_rim"], lambda r: r["ast_fg"], "field-goal assists"),
+    "assisted_pts_share":      (lambda r: r["ast_pts_received"], lambda r: r["pts"], "points"),
+}
+PLAYMAKING_COLUMNS = ("ast_fg", "ast_pts", "ast_3pt", "ast_rim", "ast_pts_received")
 SHOT_STATS = {
     "rim_rate":      ("zone = 'rim'", None, "FGA"),
     "midrange_rate": ("zone = 'midrange'", None, "FGA"),
@@ -73,10 +82,26 @@ SHOT_STATS = {
 
 
 def player_game_rows(connection) -> list[dict]:
+    """player_game_stats rows, with the playmaking columns when player_game_playmaking exists."""
     connection.row_factory = None
-    cursor = connection.execute("SELECT * FROM player_game_stats")
+    if has_playmaking(connection):
+        extra = ", ".join(f"COALESCE(m.{c}, 0) AS {c}" for c in PLAYMAKING_COLUMNS)
+        cursor = connection.execute(
+            f"SELECT s.*, {extra} FROM player_game_stats s "
+            "LEFT JOIN player_game_playmaking m ON m.game_id = s.game_id AND m.player_id = s.player_id")
+    else:
+        cursor = connection.execute("SELECT * FROM player_game_stats")
     names = [d[0] for d in cursor.description]
     return [dict(zip(names, row)) for row in cursor]
+
+
+def has_playmaking(connection) -> bool:
+    return connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'player_game_playmaking'").fetchone() is not None
+
+
+def rate_stats(connection) -> dict:
+    return {**STATS, **PLAYMAKING_STATS} if has_playmaking(connection) else dict(STATS)
 
 
 def shot_rows(connection) -> list[dict]:
@@ -132,7 +157,7 @@ def stabilization(connection, games: list[dict], shots: list[dict], rng) -> list
     leagues = sorted({g["league_id"] for g in games})
     for league in leagues:
         league_games = [g for g in games if g["league_id"] == league]
-        for stat, (num, den, unit) in STATS.items():
+        for stat, (num, den, unit) in rate_stats(connection).items():
             per = defaultdict(list)
             for g in league_games:
                 d = den(g)
@@ -163,7 +188,7 @@ def year_to_year(connection, games: list[dict]) -> list[dict]:
     rapm = {(l, p, s): r for p, l, s, r in connection.execute(
         "SELECT player_id, league_id, season_id, rapm FROM player_rapm WHERE scope = 'season'")}
     out = []
-    stats = dict(STATS)
+    stats = rate_stats(connection)
     for stat in list(stats) + ["rapm"]:
         xs, ys = [], []
         for (league, player, season), t in totals.items():

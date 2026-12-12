@@ -57,3 +57,49 @@ def test_possessions_and_one_offensive_rebound_technical():
     assert possessions[1].start_type == "opp_made_ft" and possessions[1].end_type == "def_rebound"
     assert possessions[2].start_type == "def_rebound" and possessions[2].end_type == "turnover"
     assert info["score"] == {"A": 3, "B": 1}
+
+
+def _poisson_pairs(rng, passer, scorer, exposure, chemistry=None):
+    counts = {}
+    for (a, b), e in exposure.items():
+        for p, q in ((a, b), (b, a)):
+            mu = e * passer[p] * scorer[q] * ((chemistry or {}).get((p, q), 1.0))
+            counts[(p, q)] = int(rng.poisson(mu))
+    return counts
+
+
+def test_assist_model_recovers_expected_and_finds_no_chemistry_under_null():
+    import numpy as np
+    from build_assists import dispersion, fit_team
+
+    rng = np.random.default_rng(0)
+    players = list(range(10))
+    passer = {p: 0.02 + 0.01 * p for p in players}
+    scorer = {p: 0.5 + 0.1 * (9 - p) for p in players}
+    fits = {}
+    for team in range(60):
+        exposure = {(a, b): int(rng.integers(100, 900)) for a in players for b in players if a < b}
+        counts = _poisson_pairs(rng, passer, scorer, exposure)
+        fit = fit_team(counts, exposure)
+        # margins of the fitted model equal the observed margins (Poisson ML)
+        for p in players:
+            assert abs(sum(v[0] for k, v in fit.items() if k[0] == p) -
+                       sum(v[1] for k, v in fit.items() if k[0] == p)) < 1e-6
+        fits[(1, 1, team)] = fit
+    assert dispersion(fits)[1]["multiplier_sd"] < 0.06
+
+
+def test_assist_model_detects_chemistry():
+    import numpy as np
+    from build_assists import dispersion, fit_team
+
+    rng = np.random.default_rng(1)
+    players = list(range(10))
+    passer = {p: 0.03 for p in players}
+    scorer = {p: 1.0 for p in players}
+    fits = {}
+    for team in range(60):
+        exposure = {(a, b): 600 for a in players for b in players if a < b}
+        chemistry = {(a, b): float(rng.gamma(25, 1 / 25)) for a in players for b in players if a != b}  # SD 0.2
+        fits[(1, 1, team)] = fit_team(_poisson_pairs(rng, passer, scorer, exposure, chemistry), exposure)
+    assert 0.12 < dispersion(fits)[1]["multiplier_sd"] < 0.28
