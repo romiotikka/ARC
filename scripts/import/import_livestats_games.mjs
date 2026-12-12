@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { DeadLetterQueue, initializeDatabase, syncIdentityOverrides } from "../lib/estlatbl-utils.mjs";
+import { rosterNames } from "../core/livestats_names.mjs";
 import { findRegisteredClub, teamNameKey } from "../lib/leagues.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -12,7 +13,8 @@ const rootDir = join(__dirname, "..", "..");
 const databasePath = process.env.ARC_DATABASE_PATH ?? join(rootDir, "data", "arc2.db");
 const identityBridgePath = join(rootDir, "scripts", "identity", "resolve_livestats_players.py");
 const lineupReconstructorPath = join(rootDir, "scripts", "core", "lineup_reconstructor.py");
-const identityPython = process.env.ARC_PYTHON ?? process.env.PYTHON ?? "python";
+// Windows installs often have only the "py" launcher on PATH.
+const identityPython = process.env.ARC_PYTHON ?? process.env.PYTHON ?? (process.platform === "win32" ? "py" : "python");
 
 function parseArgs(argv) {
   const args = {
@@ -138,6 +140,7 @@ function normalizeText(value) {
   const text = String(value).trim();
   return text.length > 0 ? text : null;
 }
+
 
 function normalizeClock(value) {
   const clock = normalizeText(value);
@@ -303,8 +306,7 @@ function resolveLiveStatsPlayerOccurrences(mapping, data, teamIdsByLiveStatsNumb
         position: player.playingPosition,
         rosterEntryId,
         canonicalNameHint: buildCanonicalPlayerName(player),
-        firstName: player.internationalFirstName ?? player.firstName,
-        lastName: player.internationalFamilyName ?? player.familyName,
+        ...rosterNames(player),
         ambiguousSourceNameGroup: ambiguousRosterPlayers.has(player),
         photoKey: photoKey(player),
       });
@@ -380,6 +382,7 @@ function resolveLiveStatsPlayerOccurrences(mapping, data, teamIdsByLiveStatsNumb
   const bridge = spawnSync(identityPython, [identityBridgePath, "--database", databasePath], {
     input: JSON.stringify({ occurrences: [...occurrences.values()], additional_teams: additionalTeams }),
     encoding: "utf8",
+    timeout: 15 * 60_000, // a hung provider request must fail the game, not stall the run
     env: {
       ...globalThis.process.env,
       PYTHONIOENCODING: "utf-8",
@@ -1010,8 +1013,7 @@ function importEvents(database, gameId, data, teamIdsByLiveStatsNumber, playerRe
 }
 
 function buildCanonicalPlayerName(player) {
-  const firstName = normalizeText(player.internationalFirstName ?? player.firstName);
-  const lastName = normalizeText(player.internationalFamilyName ?? player.familyName);
+  const { firstName, lastName } = rosterNames(player);
 
   if (firstName && lastName) {
     return `${firstName} ${lastName}`;
@@ -1024,11 +1026,18 @@ function buildCanonicalPlayerName(player) {
 }
 
 function providerNameVariants(player) {
-  const firstName = normalizeText(player.internationalFirstName ?? player.firstName);
-  const lastName = normalizeText(player.internationalFamilyName ?? player.familyName);
   const values = [player.name, player.scoreboardName, buildCanonicalPlayerName(player)];
-  if (firstName && lastName) {
-    values.push(`${lastName} ${firstName}`, `${firstName[0]}. ${lastName}`);
+  // Play-by-play actions may still carry a stale name of a reused roster slot
+  // ("R. Pots" for scoreboard "S. Grigas"), so every name pair of the slot
+  // matches its actions; identity itself uses rosterNames only.
+  const pairs = [
+    [normalizeText(player.internationalFirstName), normalizeText(player.internationalFamilyName)],
+    [normalizeText(player.firstName), normalizeText(player.familyName)],
+  ];
+  for (const [firstName, lastName] of pairs) {
+    if (firstName && lastName) {
+      values.push(`${firstName} ${lastName}`, `${lastName} ${firstName}`, `${firstName[0]}. ${lastName}`);
+    }
   }
   for (const value of [...values]) {
     const text = normalizeText(value);
@@ -1152,8 +1161,9 @@ function selectMappings(database, args) {
     return database.prepare(`
       SELECT s.* FROM source_livestats_games s
       LEFT JOIN games g ON g.game_id = s.game_id
-      WHERE s.match_id = ?
-    `).all(args.matchId);
+      WHERE s.match_id IN (SELECT value FROM json_each(?))
+      ${CHRONOLOGICAL_ORDER}
+    `).all(JSON.stringify(String(args.matchId).split(",").map((id) => id.trim()).filter(Boolean)));
   }
 
   if (args.reprocessAll) {
@@ -1193,7 +1203,7 @@ function selectMappings(database, args) {
 }
 
 async function fetchJson(url) {
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
 
   if (!response.ok) {
     throw new Error(`LiveStats request failed: ${response.status} ${response.statusText}`);
@@ -1215,7 +1225,7 @@ function sha256(value) {
 }
 
 async function fetchSourceBody(url) {
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
   if (!response.ok) throw new Error(`LiveStats request failed: ${response.status} ${response.statusText}`);
   const body = Buffer.from(await response.arrayBuffer());
   let data = null;
@@ -1397,8 +1407,8 @@ function persistSnapshotInterpretation(database, mapping, data, snapshotId, play
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         normalizationId, teamOccurrenceId, result.key, Number(rosterOrdinal), entryKey,
         normalizeText(player.playerId), normalizeText(entryKey), normalizeText(player.name),
-        normalizeText(player.scoreboardName), normalizeText(player.internationalFirstName ?? player.firstName),
-        normalizeText(player.internationalFamilyName ?? player.familyName), normalizeText(player.shirtNumber),
+        normalizeText(player.scoreboardName), rosterNames(player).firstName,
+        rosterNames(player).lastName, normalizeText(player.shirtNumber),
         normalizeText(player.playingPosition), toInteger(player.starter),
       );
       const playerOccurrenceId = Number(playerResult.lastInsertRowid);
@@ -1760,6 +1770,7 @@ function promoteCandidate(importRunId) {
     args,
     {
       encoding: "utf8",
+      timeout: 15 * 60_000,
       env: {
         ...globalThis.process.env,
         PYTHONIOENCODING: "utf-8",

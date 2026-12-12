@@ -31,5 +31,9 @@ data/synergy_report.json
 data/archetype_fit.json
 data/archetype_fit.html
 data/role_prediction_report.json
+data/synergy_split_half_report.json
 logs/*.json
 logs/*.log
+
+# league source probes (large raw responses)
+data/probe/

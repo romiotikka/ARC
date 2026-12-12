@@ -1554,3 +1554,27 @@ CREATE TABLE IF NOT EXISTS archetype_fit (
     model_net REAL,
     PRIMARY KEY (own_archetype, partner_archetype)
 );
+
+-- Foreign-key child indexes. Re-importing a game deletes its old events,
+-- occurrences and identity decisions; with foreign keys on, SQLite checks every
+-- referencing table per deleted row, and without these indexes each check is a
+-- full scan of a multi-million-row table (minutes per game instead of seconds).
+-- Partial (IS NOT NULL) where the column is mostly empty; "col = ?" lookups use them.
+CREATE INDEX IF NOT EXISTS idx_events_primary_decision ON events (primary_identity_decision_id) WHERE primary_identity_decision_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_events_secondary_decision ON events (secondary_identity_decision_id) WHERE secondary_identity_decision_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_events_primary_occurrence ON events (primary_source_player_occurrence_id) WHERE primary_source_player_occurrence_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_events_secondary_occurrence ON events (secondary_source_player_occurrence_id) WHERE secondary_source_player_occurrence_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_events_source_event ON events (source_event_occurrence_id) WHERE source_event_occurrence_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_source_events_primary_player ON source_event_occurrences (primary_player_occurrence_id) WHERE primary_player_occurrence_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_source_events_secondary_player ON source_event_occurrences (secondary_player_occurrence_id) WHERE secondary_player_occurrence_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_source_events_team ON source_event_occurrences (team_occurrence_id);
+CREATE INDEX IF NOT EXISTS idx_event_relationships_from_event ON event_relationships (from_event_id) WHERE from_event_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_event_relationships_to_event ON event_relationships (to_event_id) WHERE to_event_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_event_relationships_from_source ON event_relationships (from_source_event_occurrence_id) WHERE from_source_event_occurrence_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_event_relationships_to_source ON event_relationships (to_source_event_occurrence_id) WHERE to_source_event_occurrence_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_shot_tags_event ON shot_tags (event_id);
+CREATE INDEX IF NOT EXISTS idx_shot_tags_game ON shot_tags (game_id);
+CREATE INDEX IF NOT EXISTS idx_player_games_decision ON player_games (identity_decision_id) WHERE identity_decision_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_identity_decisions_normalization ON identity_decisions (normalization_id);
+CREATE INDEX IF NOT EXISTS idx_reconstruction_run_segments_game ON reconstruction_run_segments (game_id);
+CREATE INDEX IF NOT EXISTS idx_reconstruction_run_segments_lineup ON reconstruction_run_segments (lineup_id);

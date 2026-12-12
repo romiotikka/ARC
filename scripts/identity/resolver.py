@@ -44,6 +44,9 @@ _SOFT_PROVIDER_REASONS = frozenset({
 _NAME_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv", "v"})
 
 
+_PROVIDER_LABELS = {"basket": "Basket.ee", "api_sports": "API-Sports", "bnxt": "BNXT"}
+
+
 class IdentityResolver:
     """Coordinator for the ARC Identity v2 resolution flow.
 
@@ -112,6 +115,59 @@ class IdentityResolver:
     # ── Public interface ──────────────────────────────────────────────────────
 
     def resolve(self, context: IdentityContext) -> ResolverResult:
+        """Resolve an occurrence; never to a player who is busy with another team.
+
+        Two people can share a name ("Anthony Smith"); one person cannot play
+        for two teams in the same period. A match to an ARC player who has
+        games for another team both before and after this game in the same
+        season is a different person: review instead of merging. A normal
+        transfer (old team only before, new team only after) is unaffected.
+        """
+        result = self._resolve_unchecked(context)
+        if result.status == ResolverStatus.MATCH and result.player_id is not None:
+            clash = self._concurrent_other_team(result.player_id, context)
+            if clash:
+                raise ManualReviewRequired(
+                    f"{context.raw_name!r} matched ARC player {result.player_id}, who plays for "
+                    f"another team in the same period ({clash}); one person cannot play for two "
+                    "teams at once.",
+                    reason_code="concurrent_team_conflict",
+                )
+        return result
+
+    def _concurrent_other_team(self, player_id: int | str, context: IdentityContext) -> str | None:
+        if not context.game_id:
+            return None
+        try:
+            return self._query_concurrent_other_team(player_id, context)
+        except sqlite3.OperationalError:  # minimal databases without game tables
+            return None
+
+    def _query_concurrent_other_team(self, player_id: int | str, context: IdentityContext) -> str | None:
+        row = self._db.execute(
+            "SELECT game_date FROM games WHERE game_id = ?", (context.game_id,)
+        ).fetchone()
+        if row is None or not row["game_date"]:
+            return None
+        clash = self._db.execute(
+            """
+            SELECT COALESCE(t.canonical_name, pg.team_name) AS team
+            FROM player_games pg
+            JOIN games g ON g.game_id = pg.game_id
+            LEFT JOIN teams t ON t.team_id = pg.team_id
+            WHERE pg.player_id = :player AND g.season_id = :season
+              AND pg.team_id IS NOT NULL AND pg.team_id != :team AND pg.game_id != :game
+              AND COALESCE(pg.minutes, '') NOT IN ('', '0:00', '00:00')  -- listed, did not play
+            GROUP BY pg.team_id
+            HAVING MIN(g.game_date) < :date AND MAX(g.game_date) > :date
+            LIMIT 1
+            """,
+            {"player": player_id, "season": context.season_id, "team": context.team_id,
+             "game": context.game_id, "date": row["game_date"]},
+        ).fetchone()
+        return str(clash["team"]) if clash else None
+
+    def _resolve_unchecked(self, context: IdentityContext) -> ResolverResult:
         """Resolve one parser-supplied player occurrence to a persistent ARC player_id.
 
         Evidence order (identity_spec.md §4; names only discover candidates):
@@ -909,6 +965,11 @@ class IdentityResolver:
         providers = {provider.provider_name: provider for provider in self._providers}
         deferred: list[tuple[PlayerCandidate, float, int | str | None]] = []
         basket_candidates: list[tuple[PlayerCandidate, float, int | str | None]] = []
+        # The league's first provider (when it has fallbacks) is its primary
+        # local roster source: Basket.ee for EstLatBL, the league API for BNXT.
+        # Later providers only fill gaps and must not contradict it.
+        primary = provider_order[0] if len(provider_order) > 1 else None
+        primary_label = _PROVIDER_LABELS.get(primary or "", primary or "")
 
         for provider_name in provider_order:
             provider = providers.get(provider_name)
@@ -919,7 +980,7 @@ class IdentityResolver:
             if not scored:
                 continue
 
-            if provider_name == "basket":
+            if provider_name == primary:
                 self._review_conflicting_provider_jersey(context, scored)
                 basket_candidates = scored
                 if self._has_confident_provider_candidate(context, scored):
@@ -937,7 +998,7 @@ class IdentityResolver:
                         and best_score - second_score < _MIN_SEP
                     ):
                         raise ManualReviewRequired(
-                            "Ambiguous provider roster: multiple Basket.ee candidates "
+                            f"Ambiguous provider roster: multiple {primary_label} candidates "
                             "remain plausible and no ID/jersey evidence selects one.",
                             details={
                                 "candidate_information": self._provider_candidate_details(scored)
@@ -948,7 +1009,7 @@ class IdentityResolver:
 
             if basket_candidates and self._providers_disagree(basket_candidates, scored):
                 raise ManualReviewRequired(
-                    "Basket.ee and API-Sports rosters provide conflicting player evidence.",
+                    f"{primary_label} and {_PROVIDER_LABELS.get(provider_name, provider_name)} rosters provide conflicting player evidence.",
                     details={
                         "candidate_information": self._provider_candidate_details(
                             basket_candidates + scored
@@ -1935,6 +1996,18 @@ def _name_profiles(name: str) -> list[dict[str, list[str] | str | bool | None]]:
         for component in _normalize_token_list(raw.split()[-2] if suffix and len(raw.split()) >= 2 else raw.split()[-1])
         if component and component != last
     )
+    # Compound surnames ("Jens Te Velde", "Bas van der Berg") are also written
+    # joined ("Tevelde"); the given name must still match on its own.
+    for size in (2, 3):
+        if len(tokens) > size:
+            profiles.append(
+                {
+                    "last": "".join(tokens[-size:]),
+                    "given_tokens": tokens[:-size],
+                    "reversed_order": False,
+                    "suffix": suffix,
+                }
+            )
     profiles.append(
         {
             "last": tokens[0] or None,
@@ -1962,6 +2035,42 @@ def _same_normalized_name_tokens(first: str, second: str) -> bool:
     return bool(first_tokens and sorted(first_tokens) == sorted(second_tokens))
 
 
+# Common English given-name forms of one person (LiveStats feeds alternate
+# between "Billy Garrett" and "William Garrett"). Equivalent forms score like
+# a matching initial (0.80): team/season/jersey evidence must still confirm.
+_NICKNAME_GROUPS = (
+    {"william", "will", "bill", "billy", "willie", "liam"},
+    {"joshua", "josh"}, {"michael", "mike", "mikey"}, {"matthew", "matt"},
+    {"roderick", "rod", "roddy"}, {"wesley", "wes"}, {"christopher", "chris"},
+    {"nicholas", "nick", "nicolas"}, {"anthony", "tony"}, {"alexander", "alex"},
+    {"daniel", "dan", "danny"}, {"david", "dave"}, {"james", "jim", "jimmy", "jamie"},
+    {"joseph", "joe", "joey"}, {"thomas", "tom", "tommy"}, {"samuel", "sam", "sammy"},
+    {"benjamin", "ben"}, {"timothy", "tim"}, {"zachary", "zach", "zack"},
+    {"jacob", "jake"}, {"robert", "rob", "bob", "bobby", "robbie"},
+    {"richard", "rick", "ricky", "rich"}, {"steven", "stephen", "steve"},
+    {"edward", "ed", "eddie"}, {"gregory", "greg"}, {"jeffrey", "jeff"},
+    {"kenneth", "ken", "kenny"}, {"lawrence", "larry"}, {"patrick", "pat"},
+    {"ronald", "ron", "ronnie"}, {"raymond", "ray"}, {"jonathan", "jon"},
+    {"nathan", "nathaniel", "nate"}, {"andrew", "andy", "drew"}, {"andrzej", "andy"},
+    {"evangelos", "vangelis", "vangelos"}, {"cameron", "cam"}, {"maximilian", "max"},
+    {"frederick", "fred", "freddie"}, {"donald", "don"}, {"douglas", "doug"},
+)
+
+
+def _given_name_forms(token: str) -> set[str]:
+    """The token, its Đ transliterations (Djoko/Doko) and nickname group."""
+    forms = {token, token.replace("dj", "d")}
+    for group in _NICKNAME_GROUPS:
+        if forms & group:
+            forms |= group
+    return forms
+
+
+def _surname_key(value: str | None) -> str | None:
+    """Surname compared without spaces or hyphens ("Te Velde" = "Tevelde")."""
+    return value.replace(" ", "").replace("-", "") if value else value
+
+
 def _score_given_tokens(inc: list[str], ex: list[str]) -> float:
     """Score normalized given-name token lists when surnames already match."""
     if not inc and not ex:
@@ -1982,6 +2091,12 @@ def _score_given_tokens(inc: list[str], ex: list[str]) -> float:
     if inc0 and ex0 and (len(inc0) == 1 or len(ex0) == 1):
         if inc0[0] == ex0[0]:
             return 0.80
+        # "B." (Billy) for William: the initial of a nickname form.
+        single, full = (inc0, ex0) if len(inc0) == 1 else (ex0, inc0)
+        if len(full) > 1 and single in {form[0] for form in _given_name_forms(full)}:
+            return 0.80
+    if len(inc0) > 1 and len(ex0) > 1 and _given_name_forms(inc0) & _given_name_forms(ex0):
+        return 0.80
     # Prefix similarity covers practical truncations (e.g., Krist vs Kristjan)
     # while staying below auto-match thresholds.
     if len(inc0) >= 4 and ex0.startswith(inc0):
@@ -2087,7 +2202,7 @@ def _score_name(raw_name: str, player: dict) -> float:
         inc_given = inc["given_tokens"]
         for ex in existing_profiles:
             ex_last_p = ex["last"]
-            if not ex_last_p or inc_last != ex_last_p:
+            if not ex_last_p or _surname_key(inc_last) != _surname_key(ex_last_p):
                 continue
             inc_suffix = inc.get("suffix")
             ex_suffix = ex.get("suffix")
@@ -2098,10 +2213,28 @@ def _score_name(raw_name: str, player: dict) -> float:
                 score = min(score, 0.80)
             if (inc.get("reversed_order") or ex.get("reversed_order")) and score < 0.72:
                 continue
+            # A reversed reading ("Thomas" as surname) of a multi-word name must
+            # agree on every remaining word: "Thomas Van Der Geijn" is not
+            # "Thomas Van der Mars" just because both continue with "Van".
+            if (inc.get("reversed_order") or ex.get("reversed_order")) and not _given_lists_agree(
+                inc_given, ex["given_tokens"]
+            ):
+                continue
             if score > best:
                 best = score
 
     return best
+
+
+def _given_lists_agree(inc: list[str], ex: list[str]) -> bool:
+    """Every position present on both sides is equal or an initial of the other."""
+    for a, b in zip(inc, ex):
+        if a == b:
+            continue
+        if (len(a) == 1 and b.startswith(a)) or (len(b) == 1 and a.startswith(b)):
+            continue
+        return False
+    return True
 
 
 def _alias_is_abbreviated(alias: str) -> bool:

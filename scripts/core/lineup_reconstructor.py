@@ -225,12 +225,15 @@ def resolve_substitution_occurrence(
 
     def roster_name_keys(player: dict) -> set[str]:
         values = [player.get("name"), player.get("scoreboardName")]
-        first = normalize_text(player.get("internationalFirstName") or player.get("firstName"))
-        last = normalize_text(player.get("internationalFamilyName") or player.get("familyName"))
-        if first and last:
-            values.append(f"{first} {last}")
-            values.append(f"{first[0]}. {last}")
-            values.append(f"{last} {first}")
+        # Both the international and the local name: a reused roster slot can
+        # leave one of them stale (see rosterNames in import_livestats_games.mjs).
+        for first_field, last_field in (("internationalFirstName", "internationalFamilyName"), ("firstName", "familyName")):
+            first = normalize_text(player.get(first_field))
+            last = normalize_text(player.get(last_field))
+            if first and last:
+                values.append(f"{first} {last}")
+                values.append(f"{first[0]}. {last}")
+                values.append(f"{last} {first}")
         for value in list(values):
             text = normalize_text(value)
             if text and "," in text:

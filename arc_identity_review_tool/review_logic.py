@@ -79,7 +79,7 @@ class ReviewGroup:
 def open_db(path: Path) -> sqlite3.Connection:
     if not path.exists():
         raise FileNotFoundError(f"Andmebaasi ei leitud: {path}")
-    connection = sqlite3.connect(str(path))
+    connection = sqlite3.connect(str(path), timeout=30)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     return connection
@@ -198,9 +198,9 @@ def decide_same_as(connection: sqlite3.Connection, database_path: Path, group: R
             f"ARC mängijal {player_id} pole veel ühtegi imporditud mängu, millele otsust siduda. "
             "Impordi enne tema varasem mäng või vali 'Uus mängija'."
         )
-    if target.season_id == group.scope.season_id and target.team_code.casefold() == group.scope.team_code.casefold() \
-            and target.name_key == group.scope.name_key and not group.needs_jersey_scope:
-        raise ValueError("Valitud mängija on sama ulatusega; otsust pole vaja.")
+    # The target may be this very scope: the player already has games here and
+    # the review is about conflicting evidence (e.g. a provider ID). Recording
+    # "same as" still settles it, so it is allowed.
     if scope_player_ids(connection, target) != {player_id}:
         raise ValueError(f"Sihtulatus ei tuvasta mängijat {player_id} üheselt.")
     return _save(connection, database_path, make_override(group.scope, "same_as", target, provider=group.provider, note=note))

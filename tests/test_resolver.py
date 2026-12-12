@@ -7,6 +7,7 @@ Run from the project root:  python tests/test_resolver.py
 from __future__ import annotations
 
 import sqlite3
+import pytest
 import sys
 import json
 import os
@@ -1781,3 +1782,44 @@ def test_known_provider_id_stale_jersey_same_person_is_not_review() -> None:
     assert result.player_id == "john"
     assert _player_count(db) == 1
     assert _ext_player_id(db, "fake", "john") == "api-known"
+
+
+# ── Same-period safeguard ─────────────────────────────────────────────────────
+
+def _make_dated_db() -> sqlite3.Connection:
+    db = _make_db()
+    db.executescript(
+        """
+        ALTER TABLE games ADD COLUMN game_date TEXT;
+        ALTER TABLE player_games ADD COLUMN team_name TEXT;
+        ALTER TABLE player_games ADD COLUMN minutes TEXT DEFAULT '20:00';
+        CREATE TABLE teams (team_id INTEGER PRIMARY KEY, canonical_name TEXT);
+        INSERT INTO teams VALUES (1, 'Gliwice'), (2, 'Kortrijk');
+        """
+    )
+    _seed(db, "p1", "Anthony Smith", "Anthony", "Smith")
+    db.execute("INSERT INTO player_external_ids (player_id, provider, external_player_id) VALUES ('p1', 'livestats', 'x1')")
+    for game_id, date, team in (("k1", "2026-10-02", 2), ("k2", "2026-10-20", 2), ("old", "2025-03-01", 2)):
+        db.execute("INSERT INTO games VALUES (?, 2, ?, ?)", (game_id, 3 if game_id != "old" else 2, date))
+        db.execute("INSERT INTO player_games (game_id, player_id, team_id) VALUES (?, 'p1', ?)", (game_id, team))
+    db.execute("INSERT INTO games VALUES ('now', 3, 3, '2026-10-10')")
+    db.execute("INSERT INTO games VALUES ('later', 3, 3, '2026-11-15')")
+    db.commit()
+    return db
+
+
+def test_match_to_player_busy_with_another_team_is_review() -> None:
+    resolver = IdentityResolver(db=_make_dated_db())
+    context = IdentityContext(raw_name="A. Smith", first_name="Anthony", last_name="Smith", team_id=1,
+                              season_id=3, league_id=3, game_id="now", external_player_id="x1")
+    with pytest.raises(ManualReviewRequired) as error:
+        resolver.resolve(context)
+    assert error.value.reason_code == "concurrent_team_conflict"
+
+
+def test_transfer_after_last_game_for_old_team_still_matches() -> None:
+    resolver = IdentityResolver(db=_make_dated_db())
+    context = IdentityContext(raw_name="A. Smith", first_name="Anthony", last_name="Smith", team_id=1,
+                              season_id=3, league_id=3, game_id="later", external_player_id="x1")
+    result = resolver.resolve(context)
+    assert result.status == ResolverStatus.MATCH and result.player_id == "p1"

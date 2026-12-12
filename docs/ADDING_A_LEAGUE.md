@@ -41,6 +41,28 @@ slightly (different fields, missing photos, team IDs instead of codes), adapt
 the normalisation in `import_livestats_games.mjs` behind a check on the
 payload, not on the league. The importer already uses `teamId ?? code`.
 
+### When the official site does not publish LiveStats ids
+
+Shared helpers live in `scripts/core/`:
+
+* `livestats_ids.mjs`: probe one id cheaply (`Range` request: home team,
+  `Last-Modified`), fetch a match summary, scan id ranges with a worker pool.
+  Ids are global and sequential; a game's data.json returns 403 until it is played.
+* `livestats_matching.mjs`: accept a schedule game ↔ LiveStats feed pair only
+  with both teams in order, the exact final score, and an end time within 36h
+  of tip-off; ambiguous or missing pairs are reported, never guessed.
+* `livestats_collect.mjs`: the `games` / `source_livestats_games` writes.
+
+Examples:
+
+* BNXT (`collect_bnxt_seasons.mjs`): the league API's game slider gives ids
+  for recent games; older ones are found by scanning the season's id block.
+* PLK (`collect_plk_seasons.mjs`): no ids anywhere; PLK creates them 0-3 days
+  before tip-off, so each run scans from shortly before the oldest unmapped
+  played game to the id frontier (~2 weeks of ids daily; ~13 min for a whole
+  season backfill). Games never published after 21 days are marked
+  `source_unavailable` (`--all-unmapped` retries them).
+
 ## 3. Provider rosters (optional, recommended)
 
 * API-Sports: add the league, season and team mappings to

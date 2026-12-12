@@ -169,7 +169,7 @@ export const ARC_SCHEMA_VERSION = 2;
  */
 export function initializeDatabase(databasePath) {
   const database = new DatabaseSync(databasePath);
-  database.exec("PRAGMA foreign_keys = ON;");
+  database.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 30000;");
   try {
     const tableCount = Number(database.prepare(
       "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
