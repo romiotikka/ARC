@@ -20,3 +20,15 @@ def test_variants_score_like_initial_match():
 def test_unrelated_given_names_still_conflict():
     assert _score_name("K. Garrett", _player("William Garrett", "William", "Garrett")) == 0.50
     assert _score_name("John Moore", _player("Michael Moore", "Michael", "Moore")) == 0.50
+
+
+def test_middle_name_and_one_letter_variants():
+    from scripts.identity.resolver import _score_name
+    def score(a, b):
+        return _score_name(a, {"canonical_name": b, "first_name": None, "last_name": None, "aliases": []})
+    assert score("Render Antonio Woods", "Antonio Woods") == 0.8
+    assert score("Daniel Ionut Voicu", "Ionut Voicu") == 0.8
+    assert score("Todrick Gotcher", "Toddrick Gotcher") == 0.8
+    assert score("Mario Smith", "Marco Smith") == 0.5
+    assert score("Jason Smith", "Jaxon Smith") == 0.5
+    assert score("Kevin Johnson", "Devin Johnson") == 0.5

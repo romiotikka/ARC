@@ -2097,6 +2097,16 @@ def _score_given_tokens(inc: list[str], ex: list[str]) -> float:
             return 0.80
     if len(inc0) > 1 and len(ex0) > 1 and _given_name_forms(inc0) & _given_name_forms(ex0):
         return 0.80
+    # Goes by a middle name: "Render Antonio Woods" / "Antonio Woods",
+    # "Daniel Ionut Voicu" / "Ionut Voicu".
+    shorter, longer = (inc, ex) if len(inc) < len(ex) else (ex, inc)
+    if len(shorter[0]) > 1 and len(longer) > 1 and shorter[0] in longer[1:]:
+        return 0.80
+    # One added or dropped letter in a full given name: "Todrick" / "Toddrick".
+    # (A substituted letter is a different name: Mario / Marco, Jason / Jaxon.)
+    if (min(len(inc0), len(ex0)) >= 5 and abs(len(inc0) - len(ex0)) == 1 and inc0[0] == ex0[0]
+            and _within_one_edit(inc0, ex0)):
+        return 0.80
     # Prefix similarity covers practical truncations (e.g., Krist vs Kristjan)
     # while staying below auto-match thresholds.
     if len(inc0) >= 4 and ex0.startswith(inc0):
@@ -2224,6 +2234,27 @@ def _score_name(raw_name: str, player: dict) -> float:
                 best = score
 
     return best
+
+
+def _within_one_edit(a: str, b: str) -> bool:
+    """True when a and b differ by at most one insertion, deletion or substitution."""
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    i = j = edits = 0
+    while i < len(a) and j < len(b):
+        if a[i] != b[j]:
+            edits += 1
+            if edits > 1:
+                return False
+            if len(a) == len(b):
+                i += 1
+            j += 1
+            continue
+        i += 1
+        j += 1
+    return edits + (len(b) - j) <= 1
 
 
 def _given_lists_agree(inc: list[str], ex: list[str]) -> bool:

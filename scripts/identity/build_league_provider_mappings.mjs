@@ -33,10 +33,11 @@ const LOCAL = {
     },
   },
   3: { provider_order: ["api_sports"] },
+  4: { provider_order: ["api_sports"] },
 };
 
 // API-Sports team id -> club code where the names share no word.
-const MANUAL_API_TEAMS = { 2: { 852: "ZWO", 845: "weert", 2326: "YOA", 305: "LIM" } };
+const MANUAL_API_TEAMS = { 2: { 852: "ZWO", 845: "weert", 2326: "YOA", 305: "LIM" }, 4: { 2484: "TGJ" } };
 
 const fold = (v) => String(v ?? "").replace(/[łŁ]/g, "l").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const words = (v) => new Set(fold(v).split(/[^a-z0-9]+/).filter((w) => w.length >= 4));

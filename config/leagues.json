@@ -75,6 +75,30 @@
         20262027
       ],
       "history_collector": "scripts/import/collect_livestats_seasons.mjs"
+    },
+    {
+      "league_id": 4,
+      "league_key": "rou",
+      "name": "Liga Națională de Baschet Masculin",
+      "country": "Romania",
+      "region": "Southeast Europe",
+      "game_source": "fiba_livestats",
+      "collector": "scripts/import/collect_livestats_seasons.mjs",
+      "identity_providers": [
+        "api_sports"
+      ],
+      "seasons": [
+        20212022,
+        20222023,
+        20232024,
+        20242025,
+        20252026,
+        20262027
+      ],
+      "identity_require_cross_season_signal": false,
+      "timezone": "Europe/Bucharest",
+      "collector_seasons": [],
+      "history_collector": "scripts/import/collect_livestats_seasons.mjs"
     }
   ]
 }

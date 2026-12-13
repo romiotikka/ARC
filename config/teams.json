@@ -576,6 +576,191 @@
           "Miasto Szkła Krosno"
         ]
       }
+    ],
+    "4": [
+      {
+        "key": "u-bt-cluj-napoca",
+        "name": "U-BT Cluj-Napoca",
+        "code": "UBT",
+        "names": [
+          "ACS U-Banca Transilvania Cluj-Napoca",
+          "U-Banca Transilvania Cluj-Napoca",
+          "U-BT Cluj-Napoca"
+        ]
+      },
+      {
+        "key": "bc-csu-sibiu",
+        "name": "BC CSU Sibiu",
+        "code": "SIB",
+        "names": [
+          "BC CSU Sibiu",
+          "CSU Sibiu"
+        ]
+      },
+      {
+        "key": "cs-dinamo-bucuresti",
+        "name": "CS Dinamo Bucuresti",
+        "code": "DIN",
+        "names": [
+          "CS Dinamo Bucuresti"
+        ]
+      },
+      {
+        "key": "csm-vskc-miercurea-ciuc",
+        "name": "CSM VSKC Miercurea Ciuc",
+        "code": "MCI",
+        "names": [
+          "CSM VSKC Miercurea Ciuc"
+        ]
+      },
+      {
+        "key": "cs-rapid-bucuresti",
+        "name": "CS Rapid Bucuresti",
+        "code": "CSR",
+        "names": [
+          "CS Rapid Bucuresti"
+        ]
+      },
+      {
+        "key": "csm-targu-jiu",
+        "name": "CSM Targu Jiu",
+        "code": "TGJ",
+        "names": [
+          "CS Municipal Targu Jiu",
+          "CSM Targu Jiu"
+        ]
+      },
+      {
+        "key": "csm-galati",
+        "name": "CSM Galati",
+        "code": "GAL",
+        "names": [
+          "CS Municipal Galati",
+          "CSM Galati"
+        ]
+      },
+      {
+        "key": "cso-voluntari",
+        "name": "CSO Voluntari",
+        "code": "VOL",
+        "names": [
+          "CSO Voluntari"
+        ]
+      },
+      {
+        "key": "csm-csu-oradea",
+        "name": "CSM CSU Oradea",
+        "code": "ORD",
+        "names": [
+          "CSM CSU Oradea",
+          "CSM CSU Raiffeisen Oradea"
+        ]
+      },
+      {
+        "key": "cs-municipal-2007-focsani",
+        "name": "CS Municipal 2007 Focsani",
+        "code": "FOC",
+        "names": [
+          "CS Municipal 2007 Focsani",
+          "CSM 2007 Focsani"
+        ]
+      },
+      {
+        "key": "cs-scm-politehnica-timisoara",
+        "name": "CS SCM Politehnica Timisoara",
+        "code": "TIM",
+        "names": [
+          "CS SCM Timisoara",
+          "CS SCM OHMA Timisoara",
+          "SCM OHMA Mozzart Bet Timisoara",
+          "SCM winsed.swiss Mozzart Bet Timisoara",
+          "SCM winsed.swiss Timisoara",
+          "CS SCM Politehnica Timisoara"
+        ]
+      },
+      {
+        "key": "csm-baschet-petrolul-ploiesti",
+        "name": "CSM Petrolul BBA Ploiesti",
+        "code": "MUP",
+        "names": [
+          "CS Municipal Ploiesti",
+          "CSM Baschet Petrolul Ploiesti",
+          "CSM BBA Petrolul Ploiesti",
+          "CSM Petrolul BBA Ploiesti"
+        ]
+      },
+      {
+        "key": "csa-steaua-bucuresti",
+        "name": "CSA Steaua Bucuresti",
+        "code": "STE",
+        "names": [
+          "CSA Steaua Bucuresti",
+          "CSA Steaua Sharks Bucuresti",
+          "Steaua Bucuresti"
+        ]
+      },
+      {
+        "key": "fc-arges-pitesti",
+        "name": "FC Arges Pitesti",
+        "code": "PIT",
+        "names": [
+          "FC Arges Pitesti"
+        ]
+      },
+      {
+        "key": "csm-csu-constanta",
+        "name": "CSM CSU Constanta",
+        "code": "CTA",
+        "names": [
+          "ABC Athletic Neptun Constanta",
+          "CSM Constanta",
+          "CSM CSU Constanta",
+          "CSM ABC Athletic Constanta"
+        ]
+      },
+      {
+        "key": "scmu-craiova",
+        "name": "SCMU Craiova",
+        "code": "CRV",
+        "names": [
+          "SCMU Craiova",
+          "SCM Universitatea Craiova"
+        ]
+      },
+      {
+        "key": "abc-laguna-bucuresti",
+        "name": "ABC Laguna Bucuresti",
+        "code": "LAG",
+        "names": [
+          "ABC Laguna Bucuresti"
+        ]
+      },
+      {
+        "key": "cs-municipal-targu-mures",
+        "name": "CS Municipal Targu Mures",
+        "code": "MTM",
+        "names": [
+          "CS Municipal Targu Mures",
+          "CSM Targu Mures"
+        ]
+      },
+      {
+        "key": "csm-corona-brasov",
+        "name": "CSM Corona Brasov",
+        "code": "BRV",
+        "names": [
+          "CSM Corona Brasov"
+        ]
+      },
+      {
+        "key": "cs-valcea-1924-ramnicu-valcea",
+        "name": "CS Valcea 1924 Ramnicu Valcea",
+        "code": "VAL",
+        "names": [
+          "CS Valcea 1924",
+          "CS Valcea 1924 Ramnicu Valcea"
+        ]
+      }
     ]
   }
 }
