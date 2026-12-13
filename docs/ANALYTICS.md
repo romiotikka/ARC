@@ -176,6 +176,35 @@ possessions relative to an average player.
   estimates pinned near 0 with narrow intervals; read `off_poss`/`def_poss` with
   every number.
 
+### Box-score prior (`--prior box`, default)
+
+Plain RAPM shrinks every player towards 0 (league average). With `--prior box` each
+coefficient is split into a box-score part and a residual,
+`offense_i = gamma_off . f_off(i) + u_off(i)` (defense likewise), and only the residual
+is penalized, so a player is shrunk towards what his box score predicts. Features are
+the shrunk season rates, standardized within the league-season:
+
+* offense: USG%, TS%, scoring = USG% x (TS% - league TS%), AST%, TOV%, ORB%, FT rate,
+  3PA rate (shrunk with k = 50 FGA)
+* defense: DRB%, STL%, BLK%, fouls per 100 (shrunk with k = 300 possessions)
+
+The weights `gamma` are fitted from the lineup data in the same regression
+(unpenalized columns with the sum of the five attackers' or defenders' features), so
+there is no separately fitted prior and no circularity. Players with lots of
+possessions barely move; low-minute players get a box-score-based estimate instead of
+~0. `--prior none` gives plain RAPM.
+
+`test_rapm_prior.py` fits plain and box RAPM on seasons up to t and scores the
+prediction of season t+1 possession segments (overall and on segments with low-sample
+players), with a game bootstrap of the difference. Report:
+`data/rapm_prior_report.json`. Result on 4 leagues (2026-12-13, 4,688 test games): share
+of the baseline error removed, plain vs box, season scope 0.105 % vs 0.121 %
+(difference 90 % [+0.006, +0.027]), multi-season scope 0.134 % vs 0.159 % (difference
+90 % [+0.015, +0.034]). The prior helps most for low-minute players; it is not better in
+every league-season (PLK is mixed). Fitted weights are stable in sign: offense rises with
+AST%, TS%, ORB%, USG%, 3PA rate and falls with TOV%; DRB%, STL% and BLK% lower points
+allowed. Hence box is the default.
+
 ## Archetypes (`player_archetypes`)
 
 Every player gets a primary and a secondary archetype from his style, never from
@@ -401,3 +430,21 @@ labels, and about +1.2 that survives a leak-free test. The leak-free gain beats 
 shuffles (p = 0.05) but its interval still includes 0: archetype synergy is probably real and small
 (about a third of the first estimate), and half-season labels are noisy, which biases this test
 towards zero. More seasons and leagues will settle it.
+
+## Player similarity ("plays like")
+
+`py scripts/analytics/player_similarity.py "<name or ARC id>" [--top 10] [--season S] [--min-minutes 300]`
+
+Nearest neighbours on the archetype style profile (`player_archetypes`, scope `profile`): shot profile
+(3PA share, rim, midrange, post-ups, dunks, FT rate, transition, pull-ups, assisted makes), usage, assist %,
+offensive and defensive rebounds, steals, blocks, fouls drawn and height. Impact (RAPM) and shooting
+accuracy are left out: "plays like" means the same role, not the same quality. Features are standardized
+over all profiles with at least 300 minutes, pooled across leagues; height is compared only when both
+players have it. Similarity = 100 · exp(−(d/d0)²), d0 = median distance between two random profiles
+(a random pair scores about 37). Each match lists the shared distinctive traits and the biggest differences.
+
+Validation (`--validate`, data/similarity_report.json): single-season style vectors; each player's next
+season is ranked among all ~450 next-season profiles. Own next season is the nearest neighbour 33.8 % of
+the time (chance 0.2 %) and in the top 10 72.9 % (chance 2.2 %); without height, which never changes and
+so flatters the test, 31.4 % and 69.3 %. 873 player season-pairs, 2021-22 to 2026-27, three leagues.
+Not yet adjusted for league style differences (rates are pooled across EstLat, BNXT and PLK).

@@ -26,6 +26,7 @@ Usage:
   py scripts/analytics/build_rapm.py                  # all scopes, B = 200
   py scripts/analytics/build_rapm.py --bootstrap 50   # faster
   py scripts/analytics/build_rapm.py --dry-run        # fit and print, write nothing
+  py scripts/analytics/build_rapm.py --prior box      # shrink towards the box-score prediction
 Requires numpy, possessions and possession_segments.
 """
 
@@ -76,52 +77,162 @@ def load_segments(connection, lineup_players: dict) -> dict[str, dict]:
     return games
 
 
-class Design:
-    """Per-game sufficient statistics (X'WX block, X'Wy) so fits and bootstraps are sums."""
+OFF_FEATURES = ["usg_pct", "ts_pct", "scoring", "ast_pct", "tov_pct", "orb_pct", "fta_rate", "fg3a_rate"]
+DEF_FEATURES = ["drb_pct", "stl_pct", "blk_pct", "pf_per100"]
+FG3A_RATE_K = 50.0     # FGA; pulls small samples towards the league share of threes
+PF_PER100_K = 300.0    # defensive possessions
 
-    def __init__(self, games: dict[str, dict], game_weight: dict[str, float], season_intercepts: list[int]):
+
+def load_box_features(connection) -> dict[tuple[int, int], dict[int, tuple[np.ndarray, np.ndarray, float]]]:
+    """(league, season) -> player -> (offense z-vector, defense z-vector, possessions).
+
+    Rates are the shrunk season rates (v_player_season_shrunk); fg3a_rate and fouls per
+    100 are shrunk here. scoring = usage x (TS% - league TS%), the volume-weighted
+    efficiency term of box plus-minus. Each feature is standardized within the league-season,
+    weighted by possessions, so the box-score weights are comparable across leagues.
+    """
+    rows = defaultdict(list)
+    for (player, league, season, usg, ts, ast, tov, orb, drb, stl, blk, fta_rate,
+         fga, fg3a_rate, poss, def_poss, pf_per100) in connection.execute(
+        """
+        SELECT s.player_id, s.league_id, s.season_id, s.usg_pct, s.ts_pct, s.ast_pct, s.tov_pct, s.orb_pct,
+               s.drb_pct, s.stl_pct, s.blk_pct, s.fta_rate, r.fga, r.fg3a_rate, r.poss, r.def_poss, r.pf_per100
+        FROM v_player_season_shrunk s
+        JOIN v_player_season_rates r ON r.player_id = s.player_id AND r.league_id = s.league_id AND r.season_id = s.season_id
+        """
+    ):
+        if not poss:
+            continue
+        rows[(league, season)].append(dict(
+            player=int(player), poss=float(poss), def_poss=float(def_poss or 0), fga=float(fga or 0),
+            usg_pct=usg, ts_pct=ts, ast_pct=ast, tov_pct=tov, orb_pct=orb, drb_pct=drb, stl_pct=stl,
+            blk_pct=blk, fta_rate=fta_rate, fg3a_rate=fg3a_rate, pf_per100=pf_per100))
+    result = {}
+    for key, players in rows.items():
+        w = np.array([p["poss"] for p in players])
+
+        def wmean(name):
+            values = np.array([np.nan if p[name] is None else p[name] for p in players], dtype=float)
+            ok = ~np.isnan(values)
+            return float(np.average(values[ok], weights=w[ok])) if ok.any() else 0.0
+
+        league_ts, league_3ar, league_pf = wmean("ts_pct"), wmean("fg3a_rate"), wmean("pf_per100")
+        for p in players:
+            for name, mean in (("ts_pct", league_ts), ("usg_pct", None), ("ast_pct", None), ("tov_pct", None),
+                               ("orb_pct", None), ("drb_pct", None), ("stl_pct", None), ("blk_pct", None),
+                               ("fta_rate", None)):
+                if p[name] is None:
+                    p[name] = mean if mean is not None else wmean(name)
+            p["fg3a_rate"] = ((p["fg3a_rate"] or 0) * p["fga"] + FG3A_RATE_K * league_3ar) / (p["fga"] + FG3A_RATE_K)
+            p["pf_per100"] = ((p["pf_per100"] or 0) * p["def_poss"] + PF_PER100_K * league_pf) / (p["def_poss"] + PF_PER100_K)
+            p["scoring"] = p["usg_pct"] * (p["ts_pct"] - league_ts)
+        matrix = {}
+        for name in OFF_FEATURES + DEF_FEATURES:
+            values = np.array([p[name] for p in players], dtype=float)
+            mean = np.average(values, weights=w)
+            sd = np.sqrt(np.average((values - mean) ** 2, weights=w)) or 1.0
+            matrix[name] = (values - mean) / sd
+        result[key] = {
+            p["player"]: (np.array([matrix[f][i] for f in OFF_FEATURES]),
+                          np.array([matrix[f][i] for f in DEF_FEATURES]), p["poss"])
+            for i, p in enumerate(players)
+        }
+    return result
+
+
+def scope_features(box: dict, league: int, season_weights: dict[int, float]) -> dict[int, tuple[np.ndarray, np.ndarray]]:
+    """Player features for a scope: the possession- and season-weighted mean of season vectors."""
+    sums: dict[int, list] = {}
+    for season, weight in season_weights.items():
+        for player, (off, dfn, poss) in box.get((league, season), {}).items():
+            entry = sums.setdefault(player, [np.zeros(len(OFF_FEATURES)), np.zeros(len(DEF_FEATURES)), 0.0])
+            entry[0] += weight * poss * off
+            entry[1] += weight * poss * dfn
+            entry[2] += weight * poss
+    return {p: (o / t, d / t) for p, (o, d, t) in sums.items() if t > 0}
+
+
+class Design:
+    """Per-game sufficient statistics (X'WX block, X'Wy) so fits and bootstraps are sums.
+
+    With ``features`` (player -> (offense vector, defense vector), standardized box-score
+    rates) each player's coefficient is split into a box-score part and a residual:
+        offense_i = gamma_off . f_off(i) + u_off(i),   defense_i = gamma_def . f_def(i) + u_def(i)
+    Only the residuals u are penalized, so a player is shrunk towards what his box score
+    predicts instead of towards 0. The weights gamma are estimated from the lineup data
+    itself (unpenalized columns holding the sum of the five attackers' / defenders'
+    features), so no separately fitted prior and no circularity. Players without
+    features get f = 0 (the league-average prediction).
+    """
+
+    def __init__(self, games: dict[str, dict], game_weight: dict[str, float], season_intercepts: list[int],
+                 features: dict | None = None, n_off_features: int = 0, n_def_features: int = 0):
         players = sorted({p for g in games.values() for r in g["rows"] for p in r[0] + r[1]})
         self.players = players
         index = {p: i for i, p in enumerate(players)}
         n = len(players)
         self.n_players = n
         self.season_cols = {s: 2 * n + 1 + i for i, s in enumerate(season_intercepts)}
-        self.size = 2 * n + 1 + len(season_intercepts)   # offense, defense, home, intercepts
+        base = 2 * n + 1 + len(season_intercepts)          # offense, defense, home, intercepts
+        features = features or {}
+        self.n_off_features = n_off_features if features else 0
+        self.n_def_features = n_def_features if features else 0
+        self.off_feature_cols = list(range(base, base + self.n_off_features))
+        self.def_feature_cols = list(range(base + self.n_off_features, base + self.n_off_features + self.n_def_features))
+        self.size = base + self.n_off_features + self.n_def_features
         self.penalized = np.zeros(self.size, dtype=bool)
         self.penalized[: 2 * n] = True
+        zero_off, zero_def = np.zeros(self.n_off_features), np.zeros(self.n_def_features)
+        self.f_off = np.array([features.get(p, (zero_off, zero_def))[0] for p in players]).reshape(n, self.n_off_features)
+        self.f_def = np.array([features.get(p, (zero_off, zero_def))[1] for p in players]).reshape(n, self.n_def_features)
         self.blocks = {}
         self.poss_off = np.zeros(n)
         self.poss_def = np.zeros(n)
+        feature_cols = self.off_feature_cols + self.def_feature_cols
         for game_id, game in games.items():
             gw = game_weight.get(game_id, 1.0)
             if gw <= 0:
                 continue
-            columns: dict[int, int] = {}
+            columns: dict[int, int] = {c: i for i, c in enumerate(feature_cols)}
             entries = []
             for off_players, def_players, home, y, w in game["rows"]:
-                cols = [index[p] for p in off_players] + [n + index[p] for p in def_players] + [self.season_cols[game["season"]]]
+                oi = [index[p] for p in off_players]
+                di = [index[p] for p in def_players]
+                cols = oi + [n + i for i in di] + [self.season_cols[game["season"]]]
                 if home:
                     cols.append(2 * n)
-                entries.append((cols, y, w * gw))
-                for p in off_players:
-                    self.poss_off[index[p]] += w
-                for p in def_players:
-                    self.poss_def[index[p]] += w
-            for cols, _, _ in entries:
+                fvals = (np.concatenate([self.f_off[oi].sum(axis=0), self.f_def[di].sum(axis=0)])
+                         if feature_cols else None)
+                entries.append((cols, fvals, y, w * gw))
+                for i in oi:
+                    self.poss_off[i] += w
+                for i in di:
+                    self.poss_def[i] += w
+            for cols, _, _, _ in entries:
                 for c in cols:
                     columns.setdefault(c, len(columns))
-            k = len(columns)
-            xtwx = np.zeros((k, k))
-            xtwy = np.zeros(k)
-            ytwy = 0.0
-            wsum = 0.0
-            for cols, y, w in entries:
-                local = [columns[c] for c in cols]
-                xtwx[np.ix_(local, local)] += w
-                xtwy[local] += w * y
-                ytwy += w * y * y
-                wsum += w
-            self.blocks[game_id] = (np.array(list(columns)), xtwx, xtwy, ytwy, wsum)
+            x = np.zeros((len(entries), len(columns)))
+            yv = np.empty(len(entries))
+            wv = np.empty(len(entries))
+            nf = len(feature_cols)
+            for r, (cols, fvals, y, w) in enumerate(entries):
+                x[r, [columns[c] for c in cols]] = 1.0
+                if nf:
+                    x[r, :nf] = fvals
+                yv[r] = y
+                wv[r] = w
+            xw = x * wv[:, None]
+            self.blocks[game_id] = (np.array(list(columns)), x.T @ xw, xw.T @ yv, float(wv @ (yv * yv)), float(wv.sum()))
+
+    def player_values(self, beta) -> tuple[np.ndarray, np.ndarray]:
+        """Total offense and defense coefficients per player (box-score part + residual)."""
+        n = self.n_players
+        off, dfn = beta[:n].copy(), beta[n: 2 * n].copy()
+        if self.n_off_features:
+            off += self.f_off @ beta[self.off_feature_cols]
+        if self.n_def_features:
+            dfn += self.f_def @ beta[self.def_feature_cols]
+        return off, dfn
 
     def accumulate(self, counts: dict[str, int]):
         a = np.zeros((self.size, self.size))
@@ -179,10 +290,14 @@ def fit_scope(design: Design, lam: float, bootstrap: int, rng) -> dict:
         for i in sample:
             counts[game_ids[i]] += 1
         a_b, b_b = design.accumulate(counts)
-        draws.append(design.solve(a_b, b_b, lam)[: 2 * n])
+        draws.append(np.concatenate(design.player_values(design.solve(a_b, b_b, lam))))
     draws = np.array(draws) if draws else np.zeros((0, 2 * n))
-    off, dfn = beta[:n], -beta[n: 2 * n]
+    off, dfn = design.player_values(beta)
+    dfn = -dfn
     result = {"beta": beta, "orapm": off, "drapm": dfn, "rapm": off + dfn, "home": beta[2 * n]}
+    if design.n_off_features or design.n_def_features:
+        result["gamma_off"] = beta[design.off_feature_cols]
+        result["gamma_def"] = beta[design.def_feature_cols]
     if len(draws):
         o_d, d_d = draws[:, :n], -draws[:, n:]
         r_d = o_d + d_d
@@ -199,6 +314,8 @@ def main() -> int:
     parser.add_argument("--database", default=str(DEFAULT_DATABASE_PATH))
     parser.add_argument("--bootstrap", type=int, default=200)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--prior", choices=["none", "box"], default="box",
+                        help="shrink towards 0 (none) or towards the box-score prediction (box)")
     args = parser.parse_args()
 
     connection = connect(args.database)
@@ -206,6 +323,7 @@ def main() -> int:
     games = load_segments(connection, lineup_players)
     names = dict(connection.execute("SELECT player_id, canonical_name FROM players"))
     rng = np.random.default_rng(SEED)
+    box = load_box_features(connection) if args.prior == "box" else None
 
     by_league_season = defaultdict(list)
     for game_id, game in games.items():
@@ -213,21 +331,24 @@ def main() -> int:
 
     scopes = []
     for (league, season), ids in sorted(by_league_season.items()):
-        scopes.append(("season", league, season, {g: 1.0 for g in ids}, [season]))
+        scopes.append(("season", league, season, {g: 1.0 for g in ids}, [season], {season: 1.0}))
     for league in sorted({l for l, _ in by_league_season}):
         seasons = sorted(s for l, s in by_league_season if l == league)
         latest = seasons[-1]
         weights = {}
+        season_weights = {}
         for season in seasons:
             age = seasons.index(latest) - seasons.index(season)
+            season_weights[season] = DECAY ** age
             for g in by_league_season[(league, season)]:
                 weights[g] = DECAY ** age
-        scopes.append(("multi", league, latest, weights, seasons))
+        scopes.append(("multi", league, latest, weights, seasons, season_weights))
 
     output = []
-    for scope, league, season, weights, intercepts in scopes:
+    for scope, league, season, weights, intercepts, season_weights in scopes:
         subset = {g: games[g] for g in weights}
-        design = Design(subset, weights, intercepts)
+        features = scope_features(box, league, season_weights) if box is not None else None
+        design = Design(subset, weights, intercepts, features, len(OFF_FEATURES), len(DEF_FEATURES))
         lam, cv = choose_lambda(design, rng)
         fit = fit_scope(design, lam, args.bootstrap, rng)
         label = f"{scope} {league} {season}"
@@ -235,6 +356,9 @@ def main() -> int:
         print(f"{label}: CV MSE by lambda {{{', '.join(f'{k}: {v:.0f}' for k, v in cv.items())}}}")
         print(f"{label}: games {len(subset)}, players {design.n_players}, lambda {lam}, "
               f"CV MSE {cv[lam]:.0f} (vs {baseline:.0f} at lambda {max(LAMBDA_GRID)}), home {fit['home']:+.2f}")
+        if "gamma_off" in fit:
+            print(f"{label}: box weights offense " + ", ".join(f"{n} {v:+.2f}" for n, v in zip(OFF_FEATURES, fit["gamma_off"]))
+                  + " | defense (points allowed) " + ", ".join(f"{n} {v:+.2f}" for n, v in zip(DEF_FEATURES, fit["gamma_def"])))
         order = np.argsort(-fit["rapm"])
         eligible = [i for i in order if design.poss_off[i] + design.poss_def[i] >= 2000]
         for i in eligible[:5]:
