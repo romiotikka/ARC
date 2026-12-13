@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unicodedata
+from functools import lru_cache
 
 
 ARC_POSITIONS = frozenset({"G", "F", "C", "G-F", "F-C"})
@@ -25,8 +26,13 @@ _POSITION_ALIASES = {
 }
 
 
+@lru_cache(maxsize=262_144)
 def normalize_alias(value: str) -> str:
-    """Return a stable comparison key for a player name or alias."""
+    """Return a stable comparison key for a player name or alias.
+
+    Cached: the resolver registers this as an SQL function and its name
+    searches call it for every stored name (over a million calls per game).
+    """
 
     decomposed = unicodedata.normalize("NFKD", value)
     normalized: list[str] = []

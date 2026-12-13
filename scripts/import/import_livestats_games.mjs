@@ -518,17 +518,26 @@ function identityStateSha256(database) {
   const tables = ["players", "player_aliases", "player_external_ids", "identity_overrides", "team_external_ids", "season_external_ids", "league_external_ids"];
   const state = {};
   for (const table of tables) {
-    state[table] = database.prepare(`SELECT * FROM "${table}"`).all()
-      .map((row) => Object.fromEntries(Object.entries(row)))
-      .sort((left, right) => {
-        const a = Array.from(stableJson(left), (character) => character.codePointAt(0));
-        const b = Array.from(stableJson(right), (character) => character.codePointAt(0));
+    // Sorted by the code points of each row's stable JSON (matches Python's
+    // sorted(json.dumps(...))). Keys are built once per row, not per comparison.
+    // Without surrogate pairs, UTF-16 string order equals code point order.
+    const rows = database.prepare(`SELECT * FROM "${table}"`).all().map((row) => {
+      const value = Object.fromEntries(Object.entries(row));
+      return { value, key: stableJson(value) };
+    });
+    if (rows.some(({ key }) => /[\uD800-\uDFFF]/.test(key))) {
+      for (const row of rows) row.key = Array.from(row.key, (character) => character.codePointAt(0));
+      rows.sort(({ key: a }, { key: b }) => {
         const length = Math.min(a.length, b.length);
         for (let index = 0; index < length; index += 1) {
           if (a[index] !== b[index]) return a[index] - b[index];
         }
         return a.length - b.length;
       });
+    } else {
+      rows.sort(({ key: a }, { key: b }) => (a < b ? -1 : a > b ? 1 : 0));
+    }
+    state[table] = rows.map(({ value }) => value);
   }
   return sha256(Buffer.from(stableJson(state), "utf8"));
 }

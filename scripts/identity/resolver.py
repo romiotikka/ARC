@@ -78,7 +78,7 @@ class IdentityResolver:
         matches additionally need a corroborating signal (stricter policy,
         config/leagues.json "identity_require_cross_season_signal": true)."""
         db.row_factory = sqlite3.Row
-        db.create_function("normalize_alias", 1, _normalize_alias_sql)
+        db.create_function("normalize_alias", 1, _normalize_alias_sql, deterministic=True)
         self._db = db
         self._providers = tuple(providers)
         self._roster_cache = roster_cache
