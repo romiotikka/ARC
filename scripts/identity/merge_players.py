@@ -8,6 +8,10 @@ target player.
 
   py scripts/identity/merge_players.py 2329:679 2232:270            # show the plan
   py scripts/identity/merge_players.py 2329:679 2232:270 --apply    # save decisions
+
+Then re-import the listed games and run prune_orphan_players.py --apply: the emptied
+records keep their external ids otherwise, and the next game carrying such an id would
+land on them again.
 """
 
 from __future__ import annotations

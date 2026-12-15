@@ -550,6 +550,11 @@ try {
   }
   const recoverySource = new DatabaseSync(databasePath);
   recoverySource.prepare("UPDATE source_livestats_games SET json_url=? WHERE game_id=?").run(`data:application/json,${encodeURIComponent(JSON.stringify(endToEndPayload))}`, "game-lippasaar-e2e");
+  // Regression (2026-12-15): analytics rows referencing the game's events made every re-import
+  // of an analysed game fail with a foreign-key error. They must be dropped (run_all rebuilds them).
+  const analysedEvent = recoverySource.prepare("SELECT event_id, action_number, team_id, period FROM events WHERE game_id=? AND team_id IS NOT NULL ORDER BY event_id LIMIT 1").get("game-lippasaar-e2e");
+  recoverySource.prepare(`INSERT INTO shot_tags (event_id, game_id, action_number, team_id, period, shot_type, made, points)
+    VALUES (?, ?, ?, ?, ?, '2pt', 1, 2)`).run(analysedEvent.event_id, "game-lippasaar-e2e", analysedEvent.action_number, analysedEvent.team_id, analysedEvent.period);
   recoverySource.close();
   const recoveryImport = spawnSync(process.execPath, [join(root, "scripts", "import", "import_livestats_games.mjs"), "--match-id", "lippasaar-e2e", "--recapture-source"], {
     env: { ...process.env, ARC_DATABASE_PATH: databasePath, ARC_IDENTITY_PROVIDERS: "", ARC_PYTHON: process.env.ARC_PYTHON ?? "python", ARC_API_SPORTS_MAPPINGS: "" },
@@ -560,6 +565,7 @@ try {
   assert.equal(recoveredState.prepare("SELECT status FROM source_import_analytical_candidates WHERE game_id=? ORDER BY candidate_id DESC LIMIT 1").get("game-lippasaar-e2e").status, "promoted");
   assert.notEqual(recoveredState.prepare("SELECT reconstruction_run_id FROM active_reconstructions WHERE game_id=?").get("game-lippasaar-e2e").reconstruction_run_id, previousState.reconstruction.reconstruction_run_id);
   assert.equal(recoveredState.prepare("SELECT COUNT(*) AS count FROM active_reconstructions WHERE game_id=?").get("game-lippasaar-e2e").count, 1);
+  assert.equal(recoveredState.prepare("SELECT COUNT(*) AS count FROM shot_tags WHERE game_id=?").get("game-lippasaar-e2e").count, 0);
   assert.equal(recoveredState.prepare("SELECT COUNT(*) AS count FROM event_relationships WHERE game_id=?").get("game-lippasaar-e2e").count, previousState.relationships);
   assert.deepEqual(recoveredState.prepare("SELECT player_id FROM events WHERE game_id=? AND action_number BETWEEN 3 AND 6 ORDER BY action_number").all("game-lippasaar-e2e").map((row) => row.player_id), [216,216,125,125]);
   recoveredState.close();

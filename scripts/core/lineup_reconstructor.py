@@ -2582,6 +2582,26 @@ def apply_candidate_identity_changes(connection: sqlite3.Connection, changes: di
             )
 
 
+# Analytics rows built from a game's events (scripts/analytics/run_all.py). shot_tags and
+# assist_links reference events, so promoting a re-imported game whose analytics exist failed
+# with a foreign-key error; the others would keep stale player ids. Dropped here, rebuilt by
+# run_all.py. Same list as DERIVED_BY_GAME in scripts/import/import_livestats_games.mjs.
+DERIVED_BY_GAME = ("assist_links", "shot_tags", "player_game_playmaking", "player_game_stats", "team_game_stats")
+
+
+def delete_derived_analytics(connection: sqlite3.Connection, game_id: str) -> None:
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    for table in DERIVED_BY_GAME:
+        if table in tables:
+            connection.execute(f'DELETE FROM "{table}" WHERE game_id = ?', (game_id,))
+    if "possessions" in tables:
+        if "possession_segments" in tables:
+            connection.execute(
+                "DELETE FROM possession_segments WHERE possession_id IN "
+                "(SELECT possession_id FROM possessions WHERE game_id = ?)", (game_id,))
+        connection.execute("DELETE FROM possessions WHERE game_id = ?", (game_id,))
+
+
 def insert_projection_rows(
     connection: sqlite3.Connection,
     table: str,
@@ -2763,6 +2783,7 @@ def promote_import_candidate(connection: sqlite3.Connection, import_run_id: str)
             (*game_updates.values(), game_id),
         )
         connection.execute("DELETE FROM event_relationships WHERE game_id=?", (game_id,))
+        delete_derived_analytics(connection, game_id)
         for table in ("events", "player_games", "team_games"):
             connection.execute(f'DELETE FROM "{table}" WHERE game_id=?', (game_id,))
         insert_projection_rows(connection, "team_games", projection["team_games"], game_id, decision_ids_by_occurrence)

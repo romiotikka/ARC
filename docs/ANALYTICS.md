@@ -333,6 +333,78 @@ wide intervals; 52 of 173 pairs exclude 0 at 90 %, against about 17 expected by 
 `synergy_player_partners` is written but its values are shrunk to about 0 because cross-validation
 picked the largest penalty; do not use it for decisions.
 
+Five leagues (2026-12-14: EstLat, BNXT, PLK, Romania, Slovakia; 1.21 M segments, 3,792 players,
+6,510 games; reduced resampling: 49 shuffles, 200 bootstrap resamples, 20 for individual deviations;
+124 min):
+
+| Test | Gain in CV MSE (90 % CI) |
+|---|---|
+| pairs over players (5-fold) | +5.3 (+4.2 .. +6.3), 7.4 % of what RAPM adds over intercepts |
+| permutation, 49 shuffles | shuffled mean +0.3, max +1.1; p = 0.02 (the smallest possible with 49) |
+| without impact labels | +4.4 (+3.3 .. +5.3); permutation p = 0.05 (19 shuffles) |
+| forward, labels as of target season (leaks) | +14.1 (+12.4 .. +15.7); without impact labels +12.3 |
+| **forward, labels from earlier seasons only (leak-free)** | **+3.3 (+2.4 .. +4.1)**; by season +3.5, +4.3, +3.3, +3.3, -1.4 (2026-27, season in progress) |
+| individual deviations over pairs | at most +0.1 (+0.01 .. +0.24) at one penalty, 0 at the others |
+
+Strongest pairs (at least 3,000 possessions each side, net per 100, 90 % CI): Pure scorer + Pure scorer
++4.5 (+3.7 .. +5.3), Floor general + Pure scorer +2.9 (+2.2 .. +3.6), Pure scorer + Two-way forward
++2.7, 3-and-D + Floor general +2.5; weakest: Shooter + Versatile forward -2.8 (-3.5 .. -2.1),
+Role player + Slasher -1.5, Role player + Shooter -1.3. 79 of 221 pairs exclude 0 (about 22 by chance).
+
+Reading (2026-12-14): with five leagues the leak-free forward test, which was -0.1 with three, is
++3.3 and excludes 0; four of the five complete seasons show a gain of +3 to +4. Together with the
+split-half test (+2.5, p = 0.01) archetype synergy now passes both leak-free tests: archetype pairs
+measured from past seasons predict next season's lineup results beyond the players' own RAPM.
+The leaky same-season numbers (+5 to +14) still overstate it. Individual deviations remain undetectable.
+
+## Synergy parts (`synergy_pair_parts`, `synergy_player_partner_parts`)
+
+`py scripts/analytics/analyze_synergy_parts.py [--league N] [--quick] [--dry-run]`
+
+Splits synergy into what it is made of, so a coach can see what a combination gains and what it gives up.
+Parts, per 100 possessions of the lineup: points, field-goal attempts, threes attempted, rim attempts,
+free throws, turnovers, offensive rebounds, assisted makes. Shot tags and events are assigned to possession
+segments by action range.
+
+1. **Archetype × archetype** (`synergy_pair_parts`): same ridge model as Synergy (players + archetype
+   pairs), fitted once per part, for offense (`side = 'off'`: what the pair's team gets) and defense
+   (`side = 'def'`: what the opponent gets; positive = the opponent gets more). 90 % intervals from a
+   20-group game jackknife with a t quantile. The pair penalty per part is the one chosen by the backtest
+   (step 2), not by same-season CV, which leaks and picks penalties that are too small.
+2. **Backtest**: train on seasons up to t, predict t+1 with archetype labels from seasons up to t only.
+   The pair penalty for each season pair is chosen on the other season pairs (nested), so the reported gain
+   is not tuned on its own test. Subsets: all lineups, lineups with a combination new to the model, known
+   combinations, lineups where at least 8 of 10 players have a label from an earlier season.
+3. **Player × partner archetype** (`synergy_player_partner_parts`): from out-of-fold residuals of the
+   players-only model, a player's raw difference with each partner archetype, shrunk towards his own
+   archetype's average (`type_average`) with weight tau² / (tau² + se²); `estimate` is the shrunk value,
+   `weight` how much the player's own record counts.
+
+Results (2026-12-14, five leagues, 1.21 M segments, 38 min). Backtest, gain in MSE over players-only RAPM
+(90 % game-bootstrap CI):
+
+| Part | All lineups (1.01 M segments) | Lineups with labelled players (150 k) | Pair penalty |
+|---|---|---|---|
+| points | **+1.9 (+1.1 .. +2.6)** | **+4.0 (+1.7 .. +6.3)** | 320,000 |
+| threes attempted | **+1.3 (+1.1 .. +1.5)** | **+1.9 (+1.4 .. +2.4)** | 80,000 |
+| turnovers | +0.07 (+0.03 .. +0.10) | +0.24 (+0.12 .. +0.37) | 80,000 |
+| shots, rim, free throws, off. rebounds, assisted makes | about 0 | about 0 | |
+
+Same-season CV gains are positive for every part (points +5.3, threes +1.3, free throws +1.1, rim +0.6,
+shots +0.6) but leak; only points, threes and (slightly) turnovers carry over to a new season.
+
+Largest effects with at least 3,000 possessions (offense, per 100, shrunk):
+points: Floor general + Pure scorer +0.85, Pure scorer + Pure scorer +0.72, Shooter + Versatile forward -0.51,
+Slasher + Versatile forward -0.35; threes: Off-the-dribble shooter + Shooter +0.71, Shooter + Shooter +0.64,
+Slasher + Slasher -0.65, Slasher + Versatile forward -0.61. Values are heavily shrunk (the backtest
+prefers a large penalty), so they understate the size and the jackknife intervals only describe the
+shrunk estimate; read them as direction and ranking.
+
+Individual level: the shrink weight is about 0 for almost every player and part (median 0; rim 0.29), and
+a player's difference with a partner archetype in odd games does not predict even games (r between -0.10
+and +0.08). `estimate` is therefore effectively the player's archetype average. What does repeat for a
+player is his role shift with each partner archetype (see Archetype fit).
+
 ## Archetype fit (`archetype_fit`)
 
 `analyze_archetype_fit.py` is the descriptive counterpart of the synergy model. For every
@@ -365,6 +437,12 @@ possessions with and without in each half, 1,193 pairs; odd vs even games):
 |---|---|---|
 | impact: net / offense / defense | -0.08 / -0.13 / -0.03 | -0.13 / -0.14 / -0.04 |
 | role: shots / threes / rim / assists | 0.40 / 0.37 / 0.24 / 0.30 | 0.34 / 0.34 / 0.22 / 0.24 |
+
+Five leagues (2026-12-14, 355 cells): net impact cells excluding 0: 75 (about 36 by chance);
+A with B vs B with A r = 0.39; agreement with the synergy model r = 0.36, same sign 65 % (lower than
+before; at that point `synergy_pairs` still held the three-league run). Individual
+level, odd vs even games: impact net r = -0.05 (own part -0.06), role shots 0.36, threes 0.31, rim 0.23,
+assists 0.25 (own parts 0.32 / 0.27 / 0.21 / 0.21). Same picture as with three leagues.
 
 Reading: how much a partner archetype helps is an archetype-level effect that the raw with/without
 numbers and the synergy model agree on; a single player's impact difference with a partner archetype
@@ -423,6 +501,21 @@ Results (2026-12-12, 1,000 bootstrap resamples, 199 label shuffles):
 | current labels, with RAPM-based archetypes (leaky) | +3.4 (+1.2 .. +5.5) |
 
 A label built from half the games agrees with the other half's label for 59 % of player-seasons.
+
+Five leagues (2026-12-14: EstLat, BNXT, PLK, Romania, Slovakia; 1.21 M segments, 3,792 players,
+6,510 games; 99 label shuffles):
+
+| Labels | Gain over players-only RAPM (90 % CI) |
+|---|---|
+| other half (leak-free) | +2.5 (+1.5 .. +3.4); permutation p = 0.01 (shuffled mean +0.9, 95th percentile +1.4, max +1.7) |
+| same half (leaky) | +4.4 (+3.3 .. +5.5) |
+| all games, no RAPM (leaky) | +3.9 (+2.9 .. +4.9) |
+| current labels, with RAPM-based archetypes (leaky) | +5.3 (+4.2 .. +6.3) |
+
+With five leagues the leak-free gain excludes 0 and beats every one of 99 label shuffles. The shuffled
+labels themselves gain about +0.9 (a pair column still soaks up some lineup noise), so the part that
+belongs to the archetype pairs is about +1.6 (in CV MSE), roughly a third of
+the leaky estimates, as in the three-league run.
 
 Reading: the +3.4 of the original test splits roughly into +1.5 from the RAPM-based archetypes
 (Two-way, Lockdown defender carry the players' own results), about +0.4 from same-season style

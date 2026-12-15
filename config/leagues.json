@@ -99,6 +99,74 @@
       "timezone": "Europe/Bucharest",
       "collector_seasons": [],
       "history_collector": "scripts/import/collect_livestats_seasons.mjs"
+    },
+    {
+      "league_id": 5,
+      "league_key": "svk",
+      "name": "Slovak Basketball League (Extraliga)",
+      "country": "Slovakia",
+      "region": "Central Europe",
+      "game_source": "fiba_livestats",
+      "collector": "scripts/import/collect_livestats_seasons.mjs",
+      "identity_providers": [
+        "api_sports"
+      ],
+      "seasons": [
+        20212022,
+        20222023,
+        20232024,
+        20242025,
+        20252026,
+        20262027
+      ],
+      "identity_require_cross_season_signal": false,
+      "timezone": "Europe/Bratislava",
+      "collector_seasons": [],
+      "history_collector": "scripts/import/collect_livestats_seasons.mjs"
+    },
+    {
+      "league_id": 6,
+      "league_key": "fin",
+      "name": "Korisliiga (Finland)",
+      "country": "Finland",
+      "region": "Nordic",
+      "game_source": "fiba_livestats",
+      "collector": "scripts/import/collect_livestats_seasons.mjs",
+      "identity_providers": [
+        "api_sports"
+      ],
+      "seasons": [
+        20212022,
+        20222023,
+        20232024,
+        20242025,
+        20252026
+      ],
+      "identity_require_cross_season_signal": false,
+      "timezone": "Europe/Helsinki",
+      "collector_seasons": [],
+      "history_collector": "scripts/import/collect_livestats_seasons.mjs"
+    },
+    {
+      "league_id": 7,
+      "league_key": "lkl",
+      "name": "Lithuanian Basketball League (LKL)",
+      "country": "Lithuania",
+      "region": "Baltic",
+      "game_source": "fiba_livestats",
+      "collector": "scripts/import/collect_livestats_seasons.mjs",
+      "identity_providers": [
+        "api_sports"
+      ],
+      "seasons": [
+        20242025,
+        20252026,
+        20262027
+      ],
+      "identity_require_cross_season_signal": false,
+      "timezone": "Europe/Vilnius",
+      "collector_seasons": [],
+      "history_collector": "scripts/import/collect_livestats_seasons.mjs"
     }
   ]
 }

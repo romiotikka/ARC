@@ -87,9 +87,11 @@ _WORKING_COPY = {
     "season_external_ids": "*",
     "league_external_ids": "*",
     "games": "game_id, league_id, season_id, game_date, status",
+    # minutes: the resolver's concurrent-team safeguard ignores rows without minutes
+    # (listed, did not play); without this column it never fired.
     "player_games": (
         "player_game_id, game_id, player_id, team_id, provider_team_id, "
-        "player_name, team_name, shirt_number, position, source_player_occurrence_id"
+        "player_name, team_name, shirt_number, position, minutes, source_player_occurrence_id"
     ),
     "source_player_occurrences": (
         "player_occurrence_id, normalization_id, team_occurrence_id, "

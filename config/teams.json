@@ -761,6 +761,404 @@
           "CS Valcea 1924 Ramnicu Valcea"
         ]
       }
+    ],
+    "5": [
+      {
+        "key": "bc-komarno",
+        "name": "BC Komárno",
+        "code": "KOM",
+        "names": [
+          "BC Komárno"
+        ]
+      },
+      {
+        "key": "bc-prievidza",
+        "name": "BC Prievidza",
+        "code": "PDA",
+        "names": [
+          "BC Prievidza"
+        ]
+      },
+      {
+        "key": "iskra-svit",
+        "name": "Iskra Svit",
+        "code": "SVT",
+        "names": [
+          "Iskra Svit",
+          "BK Iskra Svit"
+        ]
+      },
+      {
+        "key": "bkm-lucenec",
+        "name": "BKM Lučenec",
+        "code": "LUC",
+        "names": [
+          "BKM Lučenec",
+          "BKM Mimel Lučenec"
+        ]
+      },
+      {
+        "key": "bc-slovan-bratislava",
+        "name": "BC Slovan Bratislava",
+        "code": "SLB",
+        "names": [
+          "BC Slovan Bratislava",
+          "Slovan Bratislava",
+          "Inter Bratislava",
+          "BK Inter Bratislava"
+        ]
+      },
+      {
+        "key": "inter-basket",
+        "name": "Inter Basket",
+        "code": "INB",
+        "names": [
+          "Inter Basket"
+        ]
+      },
+      {
+        "key": "patrioti-levice",
+        "name": "Patrioti Levice",
+        "code": "LEV",
+        "names": [
+          "Patrioti Levice",
+          "Levickí Patrioti"
+        ]
+      },
+      {
+        "key": "sbk-junior-levice",
+        "name": "ŠBK Junior Levice",
+        "code": "JLV",
+        "names": [
+          "ŠBK Junior Levice"
+        ]
+      },
+      {
+        "key": "mbk-handlova",
+        "name": "MBK Baník Handlová",
+        "code": "HAN",
+        "names": [
+          "MBK Baník Handlová",
+          "MBK Handlová"
+        ]
+      },
+      {
+        "key": "spisski-rytieri",
+        "name": "Spišskí Rytieri",
+        "code": "SNV",
+        "names": [
+          "Spišskí Rytieri"
+        ]
+      },
+      {
+        "key": "slavia-spu-nitra",
+        "name": "Slávia SPU Nitra",
+        "code": "SPU",
+        "names": [
+          "Slávia SPU Nitra"
+        ]
+      },
+      {
+        "key": "nitra-blue-wings",
+        "name": "Nitra Blue Wings",
+        "code": "NBW",
+        "names": [
+          "Nitra Blue Wings"
+        ]
+      },
+      {
+        "key": "kosice-wolves",
+        "name": "Košice Wolves",
+        "code": "KEW",
+        "names": [
+          "Košice Wolves"
+        ]
+      },
+      {
+        "key": "nextgen-slovakia",
+        "name": "NEXTGEN Slovakia",
+        "code": "NXT",
+        "names": [
+          "NEXTGEN Slovakia"
+        ]
+      }
+    ],
+    "6": [
+      {
+        "key": "bc-nokia",
+        "name": "BC Nokia",
+        "code": "NOK",
+        "names": [
+          "BC Nokia"
+        ]
+      },
+      {
+        "key": "bisons-loimaa",
+        "name": "Bisons Loimaa",
+        "code": "BIS",
+        "names": [
+          "Bisons Loimaa"
+        ]
+      },
+      {
+        "key": "helsinki-seagulls",
+        "name": "Helsinki Seagulls",
+        "code": "SEA",
+        "names": [
+          "Helsinki Seagulls"
+        ]
+      },
+      {
+        "key": "tapiolan-honka",
+        "name": "Tapiolan Honka",
+        "code": "HON",
+        "names": [
+          "Tapiolan Honka",
+          "Honka"
+        ]
+      },
+      {
+        "key": "karhu-basket",
+        "name": "Karhu Basket",
+        "code": "KAR",
+        "names": [
+          "Karhu Basket",
+          "Karhu Kauhajoki",
+          "Kauhajoki"
+        ]
+      },
+      {
+        "key": "kataja-basket",
+        "name": "Kataja Basket",
+        "code": "KAT",
+        "names": [
+          "Kataja Basket",
+          "Kataja"
+        ]
+      },
+      {
+        "key": "kipina-basket",
+        "name": "Kipinä Basket",
+        "code": "KIP",
+        "names": [
+          "Kipinä Basket",
+          "Kipina"
+        ]
+      },
+      {
+        "key": "kobrat",
+        "name": "Kobrat",
+        "code": "KOB",
+        "names": [
+          "Kobrat",
+          "Korikobrat",
+          "Lapuan Korikobrat"
+        ]
+      },
+      {
+        "key": "kouvot",
+        "name": "Kouvot",
+        "code": "KOU",
+        "names": [
+          "Kouvot",
+          "Kouvot Kouvola",
+          "Kouvot Basket"
+        ]
+      },
+      {
+        "key": "ktp-basket",
+        "name": "KTP-Basket",
+        "code": "KTP",
+        "names": [
+          "KTP-Basket",
+          "KTP",
+          "KTP Kotka Basket"
+        ]
+      },
+      {
+        "key": "lahti-basketball",
+        "name": "Lahti Basketball",
+        "code": "LAB",
+        "names": [
+          "Lahti Basketball"
+        ]
+      },
+      {
+        "key": "tampereen-pyrinto",
+        "name": "Tampereen Pyrintö",
+        "code": "PYR",
+        "names": [
+          "Tampereen Pyrintö",
+          "Pyrintö",
+          "Pyrinto Tampere"
+        ]
+      },
+      {
+        "key": "salon-vilpas",
+        "name": "Salon Vilpas",
+        "code": "VIL",
+        "names": [
+          "Salon Vilpas",
+          "Vilpas"
+        ]
+      },
+      {
+        "key": "uu-korihait",
+        "name": "UU-Korihait",
+        "code": "UKI",
+        "names": [
+          "UU-Korihait",
+          "Korihait",
+          "UU-Korihait Uusikaupunki"
+        ]
+      }
+    ],
+    "7": [
+      {
+        "key": "zalgiris",
+        "name": "Žalgiris Kaunas",
+        "code": "ZAL",
+        "names": [
+          "Žalgiris Kaunas",
+          "Zalgiris Kaunas",
+          "Zalgiris",
+          "Žalgiris"
+        ]
+      },
+      {
+        "key": "rytas",
+        "name": "Rytas Vilnius",
+        "code": "RYT",
+        "names": [
+          "Rytas Vilnius",
+          "Rytas"
+        ]
+      },
+      {
+        "key": "lietkabelis",
+        "name": "Lietkabelis",
+        "code": "LIE",
+        "names": [
+          "Lietkabelis",
+          "7bet-Lietkabelis"
+        ]
+      },
+      {
+        "key": "neptunas",
+        "name": "Neptūnas Klaipėda",
+        "code": "NEP",
+        "names": [
+          "Neptūnas",
+          "Neptunas",
+          "Klaipėdos Neptūnas"
+        ]
+      },
+      {
+        "key": "juventus",
+        "name": "Juventus Utena",
+        "code": "JUV",
+        "names": [
+          "Juventus",
+          "Uniclub Bet-Juventus"
+        ]
+      },
+      {
+        "key": "jonava",
+        "name": "Jonava",
+        "code": "JON",
+        "names": [
+          "Jonava",
+          "CBet Jonava",
+          "Jonava Hipocredit",
+          "CBet",
+          "Hipocredit"
+        ]
+      },
+      {
+        "key": "nevezis",
+        "name": "Nevėžis Kėdainiai",
+        "code": "NEV",
+        "names": [
+          "Nevėžis",
+          "Nevezis",
+          "Nevėžis-Optibet",
+          "Nevėžis-Paskolų klubas"
+        ]
+      },
+      {
+        "key": "siauliai",
+        "name": "Šiauliai",
+        "code": "SIA",
+        "names": [
+          "Šiauliai",
+          "Siauliai",
+          "Šiauliai-Casino Admiral"
+        ]
+      },
+      {
+        "key": "gargzdai",
+        "name": "Gargždai",
+        "code": "GAR",
+        "names": [
+          "Gargždai",
+          "Gargzdai"
+        ]
+      },
+      {
+        "key": "wolves",
+        "name": "Wolves Vilnius",
+        "code": "WOL",
+        "names": [
+          "Wolves",
+          "BC Wolves",
+          "Wolves Twinsbet"
+        ]
+      },
+      {
+        "key": "mazeikiai",
+        "name": "Mažeikiai",
+        "code": "MAZ",
+        "names": [
+          "Mažeikiai",
+          "Mazeikiai",
+          "M Basket-Delamode"
+        ]
+      },
+      {
+        "key": "taurage",
+        "name": "Tauragė",
+        "code": "TAU",
+        "names": [
+          "Tauragė",
+          "Taurage"
+        ]
+      },
+      {
+        "key": "pieno-zvaigzdes",
+        "name": "Pieno žvaigždės Pasvalys",
+        "code": "PIE",
+        "names": [
+          "Pieno žvaigždės",
+          "Pieno Zvaigzdes"
+        ]
+      },
+      {
+        "key": "prienai",
+        "name": "Prienai",
+        "code": "PRI",
+        "names": [
+          "Prienai"
+        ]
+      },
+      {
+        "key": "dzukija",
+        "name": "Dzūkija Alytus",
+        "code": "DZU",
+        "names": [
+          "Dzūkija",
+          "Alytaus Dzukija"
+        ]
+      }
     ]
   }
 }

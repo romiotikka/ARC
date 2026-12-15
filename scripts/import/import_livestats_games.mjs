@@ -808,10 +808,29 @@ function eventMetadata(action, identityStatus = null) {
   return slimEventMetadata(action, identityStatus);
 }
 
+// Analytics rows built from a game's events (scripts/analytics/run_all.py). shot_tags and
+// assist_links reference events, so re-importing a game whose analytics exist failed with a
+// foreign-key error; the rest would keep stale player ids. Dropped here, rebuilt by run_all.py.
+const DERIVED_BY_GAME = ["assist_links", "shot_tags", "player_game_playmaking", "player_game_stats", "team_game_stats"];
+
+function deleteDerivedAnalytics(database, gameId) {
+  const exists = (table) => database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
+  for (const table of DERIVED_BY_GAME) {
+    if (exists(table)) database.prepare(`DELETE FROM ${table} WHERE game_id = ?`).run(gameId);
+  }
+  if (exists("possessions")) {
+    if (exists("possession_segments")) {
+      database.prepare("DELETE FROM possession_segments WHERE possession_id IN (SELECT possession_id FROM possessions WHERE game_id = ?)").run(gameId);
+    }
+    database.prepare("DELETE FROM possessions WHERE game_id = ?").run(gameId);
+  }
+}
+
 function importEvents(database, gameId, data, teamIdsByLiveStatsNumber, playerResolver, sourceContext) {
   const pbp = parseJsonArray(data.pbp);
   const playerLookupByTeam = buildLiveStatsPlayerLookup(data);
 
+  deleteDerivedAnalytics(database, gameId);
   database.prepare("DELETE FROM events WHERE game_id = ?").run(gameId);
 
   const insertEvent = database.prepare(

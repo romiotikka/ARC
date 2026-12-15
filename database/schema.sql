@@ -1497,6 +1497,7 @@ CREATE TABLE IF NOT EXISTS assist_links (
 
 CREATE INDEX IF NOT EXISTS idx_assist_links_passer ON assist_links (passer_id, season_id);
 CREATE INDEX IF NOT EXISTS idx_assist_links_scorer ON assist_links (scorer_id, season_id);
+CREATE INDEX IF NOT EXISTS idx_assist_links_game ON assist_links (game_id);
 
 -- Per player and game: assists given by type and zone, assist points, assists received.
 -- pts and off_poss are copied from player_game_stats (every player-game is present).
@@ -1660,6 +1661,42 @@ CREATE TABLE IF NOT EXISTS synergy_player_partners (
     FOREIGN KEY (player_id) REFERENCES players(player_id)
 );
 
+-- Synergy by part of the game (scripts/analytics/analyze_synergy_parts.py). part: points, fga, fg3a,
+-- rim, fta, tov, oreb, ast (assisted made FG), per 100 possessions. side 'off' = the pair's own
+-- offense; side 'def' = the opponent's offense against the pair (positive = opponent gets MORE).
+-- effect = what the archetype pair adds beyond the players' own values; 90 % CI from a grouped jackknife.
+CREATE TABLE IF NOT EXISTS synergy_pair_parts (
+    archetype_a TEXT NOT NULL,
+    archetype_b TEXT NOT NULL,
+    part TEXT NOT NULL,
+    side TEXT NOT NULL,
+    effect REAL NOT NULL,
+    se REAL,
+    ci_low REAL,
+    ci_high REAL,
+    possessions REAL NOT NULL,
+    PRIMARY KEY (archetype_a, archetype_b, part, side)
+);
+
+-- A player's record next to a partner archetype, per part: lineup result beyond the ten players'
+-- own values with vs without such a teammate (raw), the type average (own x partner archetype)
+-- and the estimate = type_average + weight * (raw - type_average). Same sign convention as above.
+CREATE TABLE IF NOT EXISTS synergy_player_partner_parts (
+    player_id INTEGER NOT NULL,
+    partner_archetype TEXT NOT NULL,
+    part TEXT NOT NULL,
+    side TEXT NOT NULL,
+    raw REAL NOT NULL,
+    raw_se REAL,
+    type_average REAL,
+    estimate REAL NOT NULL,
+    weight REAL NOT NULL,
+    possessions_with REAL NOT NULL,
+    possessions_without REAL NOT NULL,
+    PRIMARY KEY (player_id, partner_archetype, part, side),
+    FOREIGN KEY (player_id) REFERENCES players(player_id)
+);
+
 -- Archetype fit (scripts/analytics/analyze_archetype_fit.py): a player of own_archetype with at least one
 -- teammate of partner_archetype on the floor vs without one. net/off/def: lineup result beyond the ten
 -- players' RAPM, per 100 possessions (def = points prevented); fga/fg3a/rim/ast: the player's own counts
@@ -1701,7 +1738,9 @@ CREATE INDEX IF NOT EXISTS idx_source_events_primary_player ON source_event_occu
 CREATE INDEX IF NOT EXISTS idx_source_events_secondary_player ON source_event_occurrences (secondary_player_occurrence_id) WHERE secondary_player_occurrence_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_source_events_team ON source_event_occurrences (team_occurrence_id);
 CREATE INDEX IF NOT EXISTS idx_event_relationships_from_event ON event_relationships (from_event_id) WHERE from_event_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_event_relationships_to_event ON event_relationships (to_event_id) WHERE to_event_id IS NOT NULL;
+-- Own name: idx_event_relationships_to_event already exists as (game_id, to_event_id), so under that
+-- name this index was never created and every event delete scanned the table (foreign-key check).
+CREATE INDEX IF NOT EXISTS idx_event_relationships_to_event_id ON event_relationships (to_event_id);
 CREATE INDEX IF NOT EXISTS idx_event_relationships_from_source ON event_relationships (from_source_event_occurrence_id) WHERE from_source_event_occurrence_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_event_relationships_to_source ON event_relationships (to_source_event_occurrence_id) WHERE to_source_event_occurrence_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_shot_tags_event ON shot_tags (event_id);
