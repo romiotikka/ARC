@@ -151,6 +151,19 @@ class UpdateOrchestrator {
     }
   }
 
+  async runDateCheck() {
+    // Games the results list skipped (flagged rows, or played before the list was read) stay without a date;
+    // fill them from their basket.ee game pages. Fill-only: dates already stored are left alone. A failure here
+    // (for example basket.ee unreachable) does not undo the import, so it is logged and the pipeline continues.
+    await this.logger.info("Step 3: Filling missing game dates from basket.ee game pages...");
+    try {
+      await this.runScript("collect_basket_ee_game_dates.mjs", []);
+      await this.logger.info("✓ Date check complete");
+    } catch (error) {
+      await this.logger.error(`✗ Date check failed (import kept): ${error.message}`);
+    }
+  }
+
   getFailedImportStats() {
     try {
       const database = new DatabaseSync(getDatabasePath());
@@ -203,6 +216,9 @@ class UpdateOrchestrator {
 
       // Run import
       await this.runImport(args);
+
+      // Fill dates the results list did not provide
+      await this.runDateCheck();
 
       // Report status
       await this.reportStatus(args);

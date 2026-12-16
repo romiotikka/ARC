@@ -22,3 +22,18 @@ export function persistValidatedGameDate(database, gameId, dateValue) {
     .run(gameDate, gameId);
   return { status: "updated" };
 }
+
+// Replace a date only if it still is the one the caller checked (expectedDate), so a concurrent change is
+// never overwritten. For corrections from an authoritative source; persistValidatedGameDate never overwrites.
+export function correctGameDate(database, gameId, expectedDate, dateValue) {
+  const gameDate = validatedDate(dateValue);
+  if (!gameDate) return { status: "invalid_date" };
+  const game = database.prepare("SELECT game_date FROM games WHERE game_id = ?").get(gameId);
+  if (!game) return { status: "game_not_found" };
+  if (game.game_date === gameDate) return { status: "unchanged" };
+  if ((game.game_date ?? null) !== (expectedDate ?? null)) {
+    return { status: "changed_meanwhile", existingDate: game.game_date, expectedDate };
+  }
+  database.prepare("UPDATE games SET game_date = ? WHERE game_id = ? AND game_date IS ?").run(gameDate, gameId, expectedDate ?? null);
+  return { status: "corrected", previousDate: expectedDate ?? null };
+}
