@@ -16,7 +16,8 @@ profile (player_archetypes, scope 'profile').
 Checks printed and written to the report:
   - how many cells have an interval excluding 0, against the 10 % expected by chance;
   - symmetry: does "A with B" agree with "B with A";
-  - agreement of the net impact with the synergy model's pair effects (synergy_pairs), if present;
+  - agreement of the net impact with the synergy model's pair effects (synergy_pairs), only if synergy_pairs
+    was built from the same archetype labels (analytics_inputs); run analyze_synergy.py first;
   - individual level: for each player and partner archetype over his whole career, does the
     with/without difference repeat between odd and even games (impact and role, the role after
     removing the cell average).
@@ -44,7 +45,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from analyze_synergy import FOLDS, Base, Ridge, load_labels  # noqa: E402
-from common import DEFAULT_DATABASE_PATH, ROOT_DIR, connect, ensure_schema, load_lineup_players  # noqa: E402
+from common import (DEFAULT_DATABASE_PATH, ROOT_DIR, archetype_labels_sha256, connect, ensure_schema,  # noqa: E402
+                    labels_used, load_lineup_players, record_labels_used)
 
 SEED = 20261207
 Z90 = 1.645
@@ -214,6 +216,20 @@ def individual_check(ind_with, ind_total, ind_own):
         result[m] = {"pairs": len(values), "split_half_r": float(np.corrcoef(x, y)[0, 1]),
                      "individual_part_r": float(np.corrcoef(xi, yi)[0, 1]) if len(keep) > 10 else None}
     return result
+
+
+def synergy_model_pairs(connection, labels_sha256):
+    """Synergy model pair effects {(a, b) sorted: (net, se)} and a status: 'current', 'stale' or 'missing'.
+    The effects are only comparable with these cells if synergy_pairs was built from the same archetype labels;
+    otherwise (archetypes rebuilt since, or analyze_synergy.py not run yet) return none rather than compare
+    against another set of labels."""
+    recorded = labels_used(connection, "synergy_pairs")
+    if recorded is None or labels_sha256 is None:
+        return {}, "missing"
+    if recorded != labels_sha256:
+        return {}, "stale"
+    return {tuple(sorted((a, b))): (net, se) for a, b, net, se in connection.execute(
+        "SELECT archetype_a, archetype_b, net_effect, net_se FROM synergy_pairs")}, "current"
 
 
 def summaries(cells, model):
@@ -396,6 +412,7 @@ def main() -> int:
 
     log("loading segments, shots and archetypes")
     rows, role, _ = load(connection)
+    labels_sha256 = archetype_labels_sha256(connection)
     labels, _, _ = load_labels(connection)
     base = Base(rows)
     log(f"  {len(rows)} segments, {base.n} players, {len(base.unique_games)} games")
@@ -406,13 +423,10 @@ def main() -> int:
     log(f"cells with game bootstrap ({args.bootstrap} resamples)")
     cells = cell_table(archetypes, total, with_partner, args.bootstrap, rng)
 
-    model = {}
-    try:
-        for a, b, net, se in connection.execute(
-                "SELECT archetype_a, archetype_b, net_effect, net_se FROM synergy_pairs"):
-            model[tuple(sorted((a, b)))] = (net, se)
-    except Exception:  # noqa: BLE001 - table is optional
-        pass
+    model, model_status = synergy_model_pairs(connection, labels_sha256)
+    if model_status != "current":
+        log(f"  synergy model comparison skipped: synergy_pairs is {model_status} for the current archetype labels "
+            "(run analyze_synergy.py, then this script)")
     for c in cells:
         m = model.get(tuple(sorted((c["own"], c["partner"]))))
         c["model"] = None if m is None else m[0]
@@ -439,13 +453,15 @@ def main() -> int:
         log(f"  {c['own']:24s} with {c['partner']:24s} net {c['net']:+.2f} (+/- {Z90 * c['net_se']:.2f})")
 
     data = {"generated": datetime.now().isoformat(timespec="minutes"), "archetypes": archetypes, "cells": cells,
-            "summary": summary, "individual": individual, "settings": {"bootstrap": args.bootstrap,
+            "summary": summary, "individual": individual, "synergy_model": model_status,
+            "archetype_labels_sha256": labels_sha256, "settings": {"bootstrap": args.bootstrap,
             "min_cell_possessions": MIN_CELL_POSSESSIONS, "min_individual_possessions": MIN_INDIVIDUAL_POSSESSIONS}}
     JSON_PATH.write_text(json.dumps(data, indent=1), encoding="utf-8")
     write_page(HTML_PATH, data)
     if not args.dry_run:
-        ensure_schema(connection, {"archetype_fit"})
+        ensure_schema(connection, {"archetype_fit", "analytics_inputs"})
         with connection:
+            record_labels_used(connection, "archetype_fit", labels_sha256)
             connection.execute("DELETE FROM archetype_fit")
             connection.executemany(
                 f"""INSERT INTO archetype_fit (own_archetype, partner_archetype, possessions_with, possessions_without,

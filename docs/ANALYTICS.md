@@ -23,14 +23,20 @@ Requires `numpy` (see `requirements.txt`). Tests: `py -m pytest tests/test_analy
 | 5 | `build_rapm.py` | `player_rapm` |
 | 6 | `validate_analytics.py` | `stat_stabilization`, view `v_player_season_shrunk`, report `data/analytics_validation.json` |
 | 7 | `build_archetypes.py` | `player_archetypes`, view `v_player_archetype_current` |
-| 8 (separate, 1-2 h) | `analyze_synergy.py` | `synergy_pairs`, `synergy_player_partners`, report `data/synergy_report.json` |
-| 9 (separate, < 1 min) | `analyze_archetype_fit.py` | `archetype_fit`, `data/archetype_fit.json`, heatmap page `data/archetype_fit.html` |
-| 10 (separate, about 10 min) | `test_role_prediction.py` | report `data/role_prediction_report.json` (a test; no tables) |
-| 11 (separate, about 15 min) | `test_synergy_split_half.py` | report `data/synergy_split_half_report.json` (a test; no tables) |
+| 8 (separate, about 4 h with 7 leagues) | `analyze_synergy.py` | `synergy_pairs`, `synergy_player_partners`, report `data/synergy_report.json` |
+| 9 (separate, about 15 min) | `analyze_archetype_fit.py` | `archetype_fit`, `data/archetype_fit.json`, heatmap page `data/archetype_fit.html` |
+| 10 (separate, about 1.5 h) | `analyze_synergy_parts.py` | `synergy_pair_parts`, `synergy_player_partner_parts`, report `data/synergy_parts_report.json` |
+| 11 (separate, about 10 min) | `test_role_prediction.py` | report `data/role_prediction_report.json` (a test; no tables) |
+| 12 (separate, about 3 h with 7 leagues) | `test_synergy_split_half.py` | report `data/synergy_split_half_report.json` (a test; no tables) |
 
 Each script has `--dry-run` (build and validate, write nothing). Each replaces only
 its own tables; `build_possessions.py` also drops `shot_tags`, which points at
 possession ids (step 2 rebuilds it).
+
+Steps 8-10 read the archetype labels of step 7 and record a fingerprint of them in `analytics_inputs`
+(output table -> labels sha256). Step 9 compares its cells with `synergy_pairs` only if both were built
+from the same labels; otherwise it logs that the synergy model is stale or missing and leaves the
+comparison out. So after rebuilding archetypes, run step 8 before step 9.
 
 ## Event order
 
@@ -357,6 +363,30 @@ split-half test (+2.5, p = 0.01) archetype synergy now passes both leak-free tes
 measured from past seasons predict next season's lineup results beyond the players' own RAPM.
 The leaky same-season numbers (+5 to +14) still overstate it. Individual deviations remain undetectable.
 
+Seven leagues (2026-12-15: the five above plus Finland and LKL; 1.51 M segments, 4,404 players,
+8,034 games; same reduced resampling; 245 min):
+
+| Test | Gain in CV MSE (90 % CI) |
+|---|---|
+| pairs over players (5-fold) | +4.6 (+3.7 .. +5.6), 6.6 % of what RAPM adds over intercepts |
+| permutation, 49 shuffles | shuffled mean +0.3, 95th percentile +0.9, max +1.1; p = 0.02 (the smallest possible with 49) |
+| without impact labels | +4.0 (+3.0 .. +4.9); permutation p = 0.05 (19 shuffles, the smallest possible) |
+| forward, labels as of target season (leaks) | +13.7 (+12.2 .. +15.1); without impact labels +12.2 |
+| **forward, labels from earlier seasons only (leak-free)** | **+3.1 (+2.3 .. +3.9)**; by season +4.2, +4.3, +2.7, +2.6, -0.2 (2026-27, season in progress) |
+| individual deviations over pairs | at most +0.2 (+0.08 .. +0.30) at one penalty, about 0 at the others |
+
+Strongest pairs (at least 3,000 possessions each side, net per 100, 90 % CI): Pure scorer + Pure scorer
++4.4 (+3.7 .. +5.1), 3-and-D + Floor general +2.6 (+1.9 .. +3.4), Floor general + Pure scorer +2.3,
+Back-to-the-basket big + Floor general +2.2, Two-way guard + Versatile forward +2.2; weakest: Shooter +
+Versatile forward -2.5 (-3.2 .. -1.8), Role player + Slasher -1.4, Role player + Shooter -1.1, Pure scorer +
+Shooter -0.9. 89 of 221 pairs exclude 0 (about 22 by chance).
+
+Reading (2026-12-16): two more leagues leave the leak-free forward gain where it was (+3.1 vs +3.3; the
+intervals overlap almost entirely) and the in-progress season is no longer clearly negative (-0.2 vs
+-1.4). The strongest and weakest pairs are the same, in the same order, with slightly smaller sizes.
+Compare like with like: the "without impact labels" CV gain (+4.0) is a same-season number and is not
+the leak-free result; the leak-free numbers are the forward test above and the split-half test.
+
 ## Synergy parts (`synergy_pair_parts`, `synergy_player_partner_parts`)
 
 `py scripts/analytics/analyze_synergy_parts.py [--league N] [--quick] [--dry-run]`
@@ -405,6 +435,31 @@ a player's difference with a partner archetype in odd games does not predict eve
 and +0.08). `estimate` is therefore effectively the player's archetype average. What does repeat for a
 player is his role shift with each partner archetype (see Archetype fit).
 
+Seven leagues (2026-12-15, 1.51 M segments, 79 min). Backtest, gain in MSE over players-only RAPM
+(90 % game-bootstrap CI):
+
+| Part | All lineups (1.27 M segments) | Lineups with labelled players (220 k) | Pair penalty |
+|---|---|---|---|
+| points | **+2.2 (+1.5 .. +2.9)** | **+5.5 (+3.8 .. +7.2)** | 320,000 |
+| free throws | **+2.4 (+2.2 .. +2.7)** | **+3.0 (+2.4 .. +3.6)** | 320,000 |
+| threes attempted | **+1.5 (+1.3 .. +1.7)** | **+1.8 (+1.3 .. +2.3)** | 80,000 |
+| assisted makes | +0.55 (+0.44 .. +0.65) | +1.2 (+0.9 .. +1.4) | 80,000 |
+| rim attempts | +0.52 (+0.30 .. +0.72) | +0.8 (+0.3 .. +1.4) | 80,000 |
+| turnovers, off. rebounds | about +0.1 | about +0.2 | |
+| shots | about 0 | about 0 | 1,280,000 |
+
+New with seven leagues: free throws, assisted makes and rim attempts now also carry over to a new season
+(with five they were about 0); points and threes still lead. On lineups made only of combinations the
+model has already seen, the points gain is smaller and its interval includes 0 (+1.5, -0.1 .. +3.2):
+most of the forward gain comes from applying archetype pairs to new combinations, which is what the model
+is for. Largest offensive effects (at least 3,000 possessions, shrunk): points Floor general + Pure scorer
++0.78, Pure scorer + Pure scorer +0.77, Shooter + Versatile forward -0.56; threes Shooter + Shooter +0.92,
+Floor general + Shooter +0.74, Slasher + Slasher -0.77; free throws Pure scorer + Slasher +0.22,
+Slasher + Slasher +0.22, Shooter + Versatile forward -0.24.
+
+Individual level unchanged: shrink weight about 0 for every part except rim (median 0.24), and odd vs even
+games r between -0.12 and +0.06.
+
 ## Archetype fit (`archetype_fit`)
 
 `analyze_archetype_fit.py` is the descriptive counterpart of the synergy model. For every
@@ -443,6 +498,14 @@ A with B vs B with A r = 0.39; agreement with the synergy model r = 0.36, same s
 before; at that point `synergy_pairs` still held the three-league run). Individual
 level, odd vs even games: impact net r = -0.05 (own part -0.06), role shots 0.36, threes 0.31, rim 0.23,
 assists 0.25 (own parts 0.32 / 0.27 / 0.21 / 0.21). Same picture as with three leagues.
+
+Seven leagues (2026-12-15, 379 cells, 1,000 resamples): net impact cells excluding 0: 80 (about 38 by
+chance); offense 53, defense 48; role cells shots 229, threes 219, rim 194, assists 179. A with B vs B with
+A r = 0.27; agreement with the seven-league synergy model r = 0.55, same sign 74 % (a first run
+compared against the five-league `synergy_pairs` by mistake and got 0.46 / 70 %; the label fingerprint
+check now prevents that). Individual level, odd vs even games:
+impact net r = -0.06 (own part -0.08), role shots 0.38, threes 0.32, rim 0.21, assists 0.27 (own parts
+0.33 / 0.29 / 0.19 / 0.22). Same picture again.
 
 Reading: how much a partner archetype helps is an archetype-level effect that the raw with/without
 numbers and the synergy model agree on; a single player's impact difference with a partner archetype

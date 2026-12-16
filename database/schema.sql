@@ -1724,6 +1724,14 @@ CREATE TABLE IF NOT EXISTS archetype_fit (
     PRIMARY KEY (own_archetype, partner_archetype)
 );
 
+-- Which archetype labels an analytics output was built from (common.record_labels_used). A script that
+-- combines two outputs compares fingerprints, so a stale table is reported instead of silently mixed in.
+CREATE TABLE IF NOT EXISTS analytics_inputs (
+    output_table TEXT PRIMARY KEY,
+    archetype_labels_sha256 TEXT,
+    written_at TEXT NOT NULL
+);
+
 -- Foreign-key child indexes. Re-importing a game deletes its old events,
 -- occurrences and identity decisions; with foreign keys on, SQLite checks every
 -- referencing table per deleted row, and without these indexes each check is a

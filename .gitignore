@@ -7,6 +7,8 @@
 archive/
 
 data/*.db
+# any database copy, e.g. arc2.db.compact-result (a 496 MB one once blocked a push)
+data/*.db.*
 data/*.bak
 data/data_backup/
 
@@ -28,12 +30,12 @@ data/*.db-shm
 data/identity_report.json
 data/analytics_validation.json
 data/synergy_report.json
+data/synergy_parts_report.json
 data/archetype_fit.json
 data/archetype_fit.html
 data/role_prediction_report.json
 data/synergy_split_half_report.json
-logs/*.json
-logs/*.log
+logs/
 
 # league source probes (large raw responses)
 data/probe/

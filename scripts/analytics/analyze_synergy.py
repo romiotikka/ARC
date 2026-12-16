@@ -51,7 +51,8 @@ from scipy import sparse
 from scipy.sparse.linalg import lsqr
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import DEFAULT_DATABASE_PATH, ROOT_DIR, connect, ensure_schema, load_lineup_players  # noqa: E402
+from common import (DEFAULT_DATABASE_PATH, ROOT_DIR, archetype_labels_sha256, connect, ensure_schema,  # noqa: E402
+                    load_lineup_players, record_labels_used)
 
 FOLDS = 5
 SEED = 20261207
@@ -473,9 +474,11 @@ def individual_effects(base, labels, lp1, lq1, draws, rng, report):
 
 # ---------------------------------------------------------------- output
 
-def write_tables(connection, pairs, individual):
-    ensure_schema(connection, {"synergy_pairs", "synergy_player_partners"})
+def write_tables(connection, pairs, individual, labels_sha256):
+    ensure_schema(connection, {"synergy_pairs", "synergy_player_partners", "analytics_inputs"})
     with connection:
+        record_labels_used(connection, "synergy_pairs", labels_sha256)
+        record_labels_used(connection, "synergy_player_partners", labels_sha256)
         connection.execute("DELETE FROM synergy_pairs")
         connection.executemany(
             """INSERT INTO synergy_pairs (archetype_a, archetype_b, off_effect, def_effect, net_effect, off_se, def_se,
@@ -511,11 +514,13 @@ def main() -> int:
     connection = connect(args.database, read_only=args.dry_run)
     log("loading possession segments and archetypes")
     rows = load_rows(connection, load_lineup_players(connection))
+    labels_sha256 = archetype_labels_sha256(connection)
     current, clean, prior = load_labels(connection)
     base = Base(rows)
     log(f"  {len(rows)} segments, {base.n} players, {len(base.unique_games)} games, seasons {base.seasons}")
     report = {"generated": datetime.now().isoformat(timespec="seconds"), "segments": len(rows),
-              "players": base.n, "games": int(len(base.unique_games)), "settings": vars(args).copy()}
+              "players": base.n, "games": int(len(base.unique_games)), "archetype_labels_sha256": labels_sha256,
+              "settings": vars(args).copy()}
 
     lp0, lp1, lq1, player_only, with_pairs, _ = choose_penalties(base, current, report)
     log("step 2: out-of-sample gain from archetype pairs")
@@ -558,7 +563,7 @@ def main() -> int:
     if args.dry_run:
         log("dry run: nothing written")
     else:
-        write_tables(connection, pairs, individual)
+        write_tables(connection, pairs, individual, labels_sha256)
         REPORT_PATH.write_text(json.dumps(report, indent=2), encoding="utf-8")
         log(f"written: synergy_pairs, synergy_player_partners, {REPORT_PATH}")
     log(f"done in {report['runtime_minutes']:.0f} min")

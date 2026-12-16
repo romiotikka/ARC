@@ -7,6 +7,8 @@ clock descending (with hundredths), then action number.
 
 from __future__ import annotations
 
+from datetime import datetime
+import hashlib
 import math
 from pathlib import Path
 import re
@@ -45,6 +47,43 @@ def connect(database_path: Path | str, read_only: bool = False) -> sqlite3.Conne
     connection = sqlite3.connect(uri, uri=True)
     connection.execute("PRAGMA foreign_keys = ON")
     return connection
+
+
+def archetype_labels_sha256(connection: sqlite3.Connection) -> str | None:
+    """Fingerprint of the archetype labels the synergy family reads (player_archetypes, scope 'profile').
+    None if the table does not exist or is empty."""
+    try:
+        rows = connection.execute(
+            "SELECT player_id, as_of_season_id, primary_archetype, secondary_archetype, position_group "
+            "FROM player_archetypes WHERE scope = 'profile' ORDER BY player_id, as_of_season_id").fetchall()
+    except sqlite3.OperationalError:
+        return None
+    if not rows:
+        return None
+    digest = hashlib.sha256()
+    for row in rows:
+        digest.update(("\x1f".join("" if v is None else str(v) for v in row) + "\x1e").encode("utf-8"))
+    return digest.hexdigest()
+
+
+def record_labels_used(connection: sqlite3.Connection, output_table: str, labels_sha256: str | None) -> None:
+    """Remember which archetype labels output_table was built from. Call inside the transaction that writes
+    output_table, so the record and the rows change together."""
+    connection.execute(
+        "INSERT INTO analytics_inputs (output_table, archetype_labels_sha256, written_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(output_table) DO UPDATE SET archetype_labels_sha256 = excluded.archetype_labels_sha256, "
+        "written_at = excluded.written_at",
+        (output_table, labels_sha256, datetime.now().isoformat(timespec="seconds")))
+
+
+def labels_used(connection: sqlite3.Connection, output_table: str) -> str | None:
+    """Fingerprint recorded by record_labels_used, or None if never recorded."""
+    try:
+        row = connection.execute("SELECT archetype_labels_sha256 FROM analytics_inputs WHERE output_table = ?",
+                                 (output_table,)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return row[0] if row else None
 
 
 def ensure_schema(connection: sqlite3.Connection, tables: set[str]) -> None:

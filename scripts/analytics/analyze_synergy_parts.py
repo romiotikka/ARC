@@ -58,7 +58,8 @@ from scipy.stats import t as student_t
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from analyze_synergy import FOLDS, Base, load_labels  # noqa: E402
-from common import DEFAULT_DATABASE_PATH, ROOT_DIR, connect, ensure_schema, load_lineup_players  # noqa: E402
+from common import (DEFAULT_DATABASE_PATH, ROOT_DIR, archetype_labels_sha256, connect, ensure_schema,  # noqa: E402
+                    load_lineup_players, record_labels_used)
 
 PARTS = ["points", "fga", "fg3a", "rim", "fta", "tov", "oreb", "ast"]
 CHECKED = {"fga": "fga", "fg3a": "fg3a", "fta": "fta", "tov": "turnovers", "oreb": "oreb"}
@@ -533,9 +534,11 @@ def backtest(base, Y, current, prior, choice, draws, rng, lam_pairs):
 
 # ---------------------------------------------------------------- output
 
-def write_tables(connection, pair_rows, partner_rows):
-    ensure_schema(connection, {"synergy_pair_parts", "synergy_player_partner_parts"})
+def write_tables(connection, pair_rows, partner_rows, labels_sha256):
+    ensure_schema(connection, {"synergy_pair_parts", "synergy_player_partner_parts", "analytics_inputs"})
     with connection:
+        record_labels_used(connection, "synergy_pair_parts", labels_sha256)
+        record_labels_used(connection, "synergy_player_partner_parts", labels_sha256)
         connection.execute("DELETE FROM synergy_pair_parts")
         connection.executemany(
             """INSERT INTO synergy_pair_parts (archetype_a, archetype_b, part, side, effect, se, ci_low, ci_high, possessions)
@@ -568,6 +571,8 @@ def main() -> int:
     log(f"  {checks['segments']} segments, {checks['possessions']} possessions; mismatch share "
         + ", ".join(f"{p} {v:.1%}" for p, v in checks["mismatch_share"].items()))
     base = Base(rows)
+    labels_sha256 = archetype_labels_sha256(connection)
+    report["archetype_labels_sha256"] = labels_sha256
     current, _clean, prior = load_labels(connection)
     own_label = {}
     for (player, season), label in sorted(current.items(), key=lambda kv: kv[0][1]):
@@ -650,7 +655,7 @@ def main() -> int:
     if args.dry_run:
         log("dry run: nothing written")
     else:
-        write_tables(connection, pair_rows, partner_rows)
+        write_tables(connection, pair_rows, partner_rows, labels_sha256)
         log(f"written: {len(pair_rows)} synergy_pair_parts rows, {len(partner_rows)} synergy_player_partner_parts rows")
         REPORT_PATH.write_text(json.dumps(report, indent=2), encoding="utf-8")
         log(f"report: {REPORT_PATH}")
