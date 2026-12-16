@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unicodedata
+from functools import lru_cache
 
 
 ARC_POSITIONS = frozenset({"G", "F", "C", "G-F", "F-C"})
@@ -25,8 +26,13 @@ _POSITION_ALIASES = {
 }
 
 
+@lru_cache(maxsize=262_144)
 def normalize_alias(value: str) -> str:
-    """Return a stable comparison key for a player name or alias."""
+    """Return a stable comparison key for a player name or alias.
+
+    Cached: the resolver registers this as an SQL function and its name
+    searches call it for every stored name (over a million calls per game).
+    """
 
     decomposed = unicodedata.normalize("NFKD", value)
     normalized: list[str] = []
@@ -51,3 +57,47 @@ def normalize_position(value: str | None) -> str | None:
 
     normalized = value.strip().upper().replace(" ", "")
     return _POSITION_ALIASES.get(normalized)
+
+
+def _is_initial_token(value: str) -> bool:
+    stripped = value.strip(" .,-")
+    return len(stripped) <= 1
+
+
+def source_full_name(
+    first_name: str | None,
+    last_name: str | None,
+    hint: str | None = None,
+) -> str | None:
+    """Return a reliable full source name, or None for initials-only names.
+
+    "Kardo" + "Kilk" -> "Kardo Kilk"; "K." + "Kilk" -> None.
+    """
+    first = (first_name or "").strip()
+    last = (last_name or "").strip()
+    if first and last:
+        if _is_initial_token(first) or _is_initial_token(last):
+            return None
+        return f"{first} {last}"
+    text = (hint or "").strip()
+    if not text or "." in text:
+        return None
+    parts = [part for part in text.replace(",", " ").split() if part.strip(" .,-")]
+    if len(parts) < 2 or _is_initial_token(parts[0]) or _is_initial_token(parts[-1]):
+        return None
+    return text
+
+
+def source_name_key(
+    raw_name: str | None,
+    first_name: str | None = None,
+    last_name: str | None = None,
+    hint: str | None = None,
+) -> str:
+    """Stable comparison key for an occurrence scope (overrides, review grouping).
+
+    Uses the full source name when the feed has one; otherwise the display
+    name. Accents and punctuation are folded via normalize_alias().
+    """
+    full = source_full_name(first_name, last_name, hint)
+    return normalize_alias(full or raw_name or "")

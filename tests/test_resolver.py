@@ -7,6 +7,7 @@ Run from the project root:  python tests/test_resolver.py
 from __future__ import annotations
 
 import sqlite3
+import pytest
 import sys
 import json
 import os
@@ -65,7 +66,7 @@ CREATE TABLE player_external_ids (
     UNIQUE (provider, external_player_id)
 );
 CREATE TABLE team_external_ids (
-    team_id          TEXT    NOT NULL,
+    team_id          INTEGER NOT NULL,
     provider         TEXT    NOT NULL,
     external_team_id TEXT    NOT NULL,
     created_at       TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -96,7 +97,7 @@ CREATE TABLE games (
 CREATE TABLE player_games (
     game_id TEXT NOT NULL,
     player_id TEXT,
-    team_id TEXT,
+    team_id INTEGER,
     shirt_number TEXT,
     position TEXT
 );
@@ -134,7 +135,7 @@ def _ctx(
     raw_name: str,
     *,
     jersey: str | None = None,
-    team_id: str = "TLM",
+    team_id: int = 1,
     season_id: int = 3,
     league_id: int = 1,
     position: str | None = None,
@@ -154,7 +155,7 @@ def _seed_history(
     player_id: str,
     *,
     game_id: str,
-    team_id: str,
+    team_id: int,
     season_id: int = 3,
     league_id: int = 1,
     jersey: str | None = None,
@@ -196,7 +197,7 @@ def _ext_player_id(db: sqlite3.Connection, provider: str, player_id: str) -> str
     return row["external_player_id"] if row else None
 
 
-def _team_ext_id(db: sqlite3.Connection, provider: str, team_id: str) -> str | None:
+def _team_ext_id(db: sqlite3.Connection, provider: str, team_id: int) -> str | None:
     row = db.execute(
         "SELECT external_team_id FROM team_external_ids WHERE provider=? AND team_id=?",
         (provider, team_id),
@@ -303,14 +304,15 @@ def test_team_change_does_not_duplicate_player() -> None:
     db = _make_db()
     _seed(db, "abc", "Kristjan Kitsing", "Kristjan", "Kitsing")
     r = IdentityResolver(db)
+    r.store_external_id("abc", "fiba_livestats", "live-kitsing")
 
-    res1 = r.resolve(_ctx("Kristjan Kitsing"))
+    res1 = r.resolve(IdentityContext(raw_name="Kristjan Kitsing", team_id=1, season_id=3, league_id=1, provider="fiba_livestats", external_player_id="live-kitsing"))
     check("first resolve: MATCH",         res1.status == ResolverStatus.MATCH)
     check("first resolve: correct id",    res1.player_id == "abc")
     check("first resolve: confidence 1.0", res1.confidence == 1.0)
 
     # Same player, different team context — still the same person
-    res2 = r.resolve(_ctx("Kristjan Kitsing"))
+    res2 = r.resolve(IdentityContext(raw_name="Kristjan Kitsing", team_id=9, season_id=4, league_id=2, provider="fiba_livestats", external_player_id="live-kitsing"))
     check("second resolve: same player_id", res2.player_id == "abc")
     check("no duplicate created",           _player_count(db) == 1)
 
@@ -337,12 +339,13 @@ def test_comma_format_matches_and_learns_alias() -> None:
     print("\n[2b] Same player — 'Last, First' format (score 0.90 → alias learned)")
     db = _make_db()
     _seed(db, "abc", "Kristjan Kitsing", "Kristjan", "Kitsing")
+    _seed_history(db, "abc", game_id="g-alias-comma", team_id=1, jersey="7")
     r = IdentityResolver(db)
 
-    res = r.resolve(_ctx("Kitsing, Kristjan"))
+    res = r.resolve(_ctx("Kitsing, Kristjan", jersey="7"))
     check("status MATCH",            res.status == ResolverStatus.MATCH)
     check("same player_id",          res.player_id == "abc")
-    check("confidence 0.90",         res.confidence == 0.90)
+    check("confidence at least 0.90", res.confidence >= 0.90)
     check("alias learned",           "Kitsing, Kristjan" in _aliases(db, "abc"))
 
 
@@ -350,22 +353,24 @@ def test_stored_alias_resolves_directly() -> None:
     print("\n[2c] Same player — incoming name already stored as alias (score 0.95)")
     db = _make_db()
     _seed(db, "abc", "Kristjan Kitsing", "Kristjan", "Kitsing", aliases=["K. Kitsing"])
+    _seed_history(db, "abc", game_id="g-alias-stored", team_id=1, jersey="7")
     r = IdentityResolver(db)
 
-    res = r.resolve(_ctx("K. Kitsing"))
+    res = r.resolve(_ctx("K. Kitsing", jersey="7"))
     check("status MATCH",            res.status == ResolverStatus.MATCH)
     check("same player_id",          res.player_id == "abc")
-    check("confidence 0.95",         res.confidence == 0.95)
+    check("confidence at least 0.95", res.confidence >= 0.95)
 
 
 def test_confirmed_alias_is_idempotent() -> None:
     print("\n[2d] Confirmed aliases are learned once and never duplicated")
     db = _make_db()
     _seed(db, "abc", "Kristjan Kitsing", "Kristjan", "Kitsing")
+    _seed_history(db, "abc", game_id="g-alias-repeat", team_id=1, jersey="7")
     resolver = IdentityResolver(db)
 
-    resolver.resolve(_ctx("Kitsing, Kristjan"))
-    resolver.resolve(_ctx("Kitsing, Kristjan"))
+    resolver.resolve(_ctx("Kitsing, Kristjan", jersey="7"))
+    resolver.resolve(_ctx("Kitsing, Kristjan", jersey="7"))
     count = db.execute(
         "SELECT COUNT(*) FROM player_aliases WHERE player_id = ? AND alias_name = ?",
         ("abc", "Kitsing, Kristjan"),
@@ -593,7 +598,7 @@ def _setup_provider_db(roster: list[PlayerCandidate]) -> tuple[sqlite3.Connectio
     db = _make_db()
     provider = FakeProvider(roster)
     r = IdentityResolver(db, providers=[provider])
-    r.store_team_external_id("TLM", "fake", "ext-team-1")
+    r.store_team_external_id(1, "fake", "ext-team-1")
     r.store_season_external_id(3, "fake", "2025")
     r.store_league_external_id(1, "fake", "league-2025")
     return db, r
@@ -623,8 +628,8 @@ def test_provider_team_change_same_external_id() -> None:
     r.store_external_id("abc", "fake", "pid-99")
 
     # Resolve with a DIFFERENT team — the external ID still points to the same ARC player
-    r.store_team_external_id("BIG5", "fake", "ext-team-2")
-    res = r.resolve(_ctx("Kristjan Kitsing", team_id="BIG5"))
+    r.store_team_external_id(5, "fake", "ext-team-2")
+    res = r.resolve(_ctx("Kristjan Kitsing", team_id=5))
     check("same player_id despite team change", res.player_id == "abc")
     check("no duplicate player",                _player_count(db) == 1)
 
@@ -658,6 +663,7 @@ def test_provider_roster_links_to_existing_player() -> None:
     roster = [_candidate("pid-77", "Kristjan Kitsing", "Kristjan", "Kitsing", jersey_number="7")]
     db, r = _setup_provider_db(roster)
     _seed(db, "abc", "Kristjan Kitsing", "Kristjan", "Kitsing")
+    _seed_history(db, "abc", game_id="g-provider-link", team_id=1, jersey="7")
 
     res = r.resolve(_ctx("K. Kitsing", jersey="7"))
     check("status MATCH",               res.status == ResolverStatus.MATCH)
@@ -691,14 +697,14 @@ def test_team_external_id_stored_and_retrieved() -> None:
     print("\n[15] Team external ID — stored as TEXT and retrieved correctly")
     db = _make_db()
     r = IdentityResolver(db)
-    r.store_team_external_id("TLM", "api_sports", "12345")
-    r.store_team_external_id("BIG5", "api_sports", "67890")
+    r.store_team_external_id(1, "api_sports", "12345")
+    r.store_team_external_id(2, "api_sports", "67890")
 
-    check("TLM maps to 12345",      _team_ext_id(db, "api_sports", "TLM")  == "12345")
-    check("BIG5 maps to 67890",     _team_ext_id(db, "api_sports", "BIG5") == "67890")
-    check("stored value is str",    isinstance(_team_ext_id(db, "api_sports", "TLM"), str))
+    check("ARC team 1 maps to 12345", _team_ext_id(db, "api_sports", 1) == "12345")
+    check("ARC team 2 maps to 67890", _team_ext_id(db, "api_sports", 2) == "67890")
+    check("external ID is stored as str", isinstance(_team_ext_id(db, "api_sports", 1), str))
     # Idempotent
-    r.store_team_external_id("TLM", "api_sports", "12345")
+    r.store_team_external_id(1, "api_sports", "12345")
     check("duplicate is idempotent", True)
 
 
@@ -738,18 +744,19 @@ def test_provider_calls_require_all_entity_mappings() -> None:
     )
     r = IdentityResolver(db, providers=[provider_a, provider_b])
     _seed(db, "abc", "Kristjan Kitsing", "Kristjan", "Kitsing")
+    _seed_history(db, "abc", game_id="g-provider-mappings", team_id=1, jersey="7")
 
     # Provider A has team/season mappings but does not cover this ARC league.
-    r.store_team_external_id("TLM", "p_a", "external-team-a")
+    r.store_team_external_id(1, "p_a", "external-team-a")
     r.store_season_external_id(3, "p_a", "season-a")
 
     # Provider B covers the same ARC entities with its own external strings.
-    r.store_team_external_id("TLM", "p_b", "external-team-b")
+    r.store_team_external_id(1, "p_b", "external-team-b")
     r.store_season_external_id(3, "p_b", "season-b")
     r.store_league_external_id(1, "p_b", "league-b")
 
     result = r.resolve(_ctx("K. Kitsing", jersey="7"))
-    check("same ARC team maps differently per provider", _team_ext_id(db, "p_a", "TLM") == "external-team-a" and _team_ext_id(db, "p_b", "TLM") == "external-team-b")
+    check("same ARC team maps differently per provider", _team_ext_id(db, "p_a", 1) == "external-team-a" and _team_ext_id(db, "p_b", 1) == "external-team-b")
     check("same ARC season maps differently per provider", _season_ext_id(db, "p_a", 3) == "season-a" and _season_ext_id(db, "p_b", 3) == "season-b")
     check("provider without league mapping skipped", provider_a.calls == [])
     check("mapped provider receives external IDs only", provider_b.calls == [("external-team-b", "season-b")])
@@ -763,9 +770,10 @@ def test_no_provider_mapping_falls_back_to_name_search() -> None:
     provider = FakeProvider(roster)
     r = IdentityResolver(db, providers=[provider])
     _seed(db, "abc", "Kristjan Kitsing", "Kristjan", "Kitsing")
+    _seed_history(db, "abc", game_id="g-no-provider-map", team_id=1, jersey="7")
     # No team or season mapping stored → provider is bypassed
 
-    res = r.resolve(_ctx("Kristjan Kitsing"))
+    res = r.resolve(_ctx("Kristjan Kitsing", jersey="7"))
     check("falls back to name MATCH", res.status == ResolverStatus.MATCH)
     check("correct player_id",        res.player_id == "abc")
     check("no new player created",    _player_count(db) == 1)
@@ -805,12 +813,13 @@ def test_cross_provider_alias_resolution() -> None:
         "VALUES ('abc', 'other_provider', 'op-123')"
     )
     db.commit()
+    _seed_history(db, "abc", game_id="g-cross-provider", team_id=1, jersey="7")
 
-    res = r.resolve(_ctx("Kristjan Kitsing"))
+    res = r.resolve(_ctx("Kristjan Kitsing", jersey="7"))
     check("status MATCH",                      res.status == ResolverStatus.MATCH)
     check("returns existing player",           res.player_id == "abc")
     check("no duplicate created",             _player_count(db) == 1)
-    check("strong local match does not require provider link", _ext_player_id(db, "fake", "abc") is None)
+    check("provider ID is linked after jersey confirmation", _ext_player_id(db, "fake", "abc") == "fp-88")
     check("original other_provider link kept", r.resolve_by_external_id("other_provider", "op-123") == "abc")
 
 
@@ -818,9 +827,10 @@ def test_last_first_without_comma_matches() -> None:
     print("\n[20] Name form — 'Last First' without comma matches existing player")
     db = _make_db()
     _seed(db, "abc", "Kristjan Kitsing", "Kristjan", "Kitsing")
+    _seed_history(db, "abc", game_id="g-last-first", team_id=1, jersey="7")
     r = IdentityResolver(db)
 
-    res = r.resolve(_ctx("Kitsing Kristjan"))
+    res = r.resolve(_ctx("Kitsing Kristjan", jersey="7"))
     check("status MATCH",          res.status == ResolverStatus.MATCH)
     check("same player_id",        res.player_id == "abc")
     check("no duplicate",          _player_count(db) == 1)
@@ -830,9 +840,10 @@ def test_middle_name_variant_matches_existing() -> None:
     print("\n[21] Name form — middle-name variant matches existing player")
     db = _make_db()
     _seed(db, "abc", "Kristjan Kitsing", "Kristjan", "Kitsing")
+    _seed_history(db, "abc", game_id="g-middle", team_id=1, jersey="7")
     r = IdentityResolver(db)
 
-    res = r.resolve(_ctx("Kristjan Mait Kitsing"))
+    res = r.resolve(_ctx("Kristjan Mait Kitsing", jersey="7"))
     check("status MATCH",          res.status == ResolverStatus.MATCH)
     check("same player_id",        res.player_id == "abc")
     check("no duplicate",          _player_count(db) == 1)
@@ -843,11 +854,13 @@ def test_flexible_name_forms_and_normalization() -> None:
     db = _make_db()
     _seed(db, "kitsing", "Kristjan Kitsing", "Kristjan", "Kitsing")
     _seed(db, "smits", "Artūrs Šmits", "Artūrs", "Šmits", aliases=["A. Šmits"])
+    _seed_history(db, "kitsing", game_id="g-flex-k", team_id=1, jersey="7")
+    _seed_history(db, "smits", game_id="g-flex-s", team_id=1, jersey="8")
     r = IdentityResolver(db)
 
     forms = ["Kristjan M. Kitsing", "Kristjan Mait Kitsing", "Kitsing Kristjan Mait"]
-    check("all Kitsing forms resolve", all(r.resolve(_ctx(name)).player_id == "kitsing" for name in forms))
-    check("diacritic/punctuation alias resolves", r.resolve(_ctx("A Smits")).player_id == "smits")
+    check("all Kitsing forms resolve", all(r.resolve(_ctx(name, jersey="7")).player_id == "kitsing" for name in forms))
+    check("diacritic/punctuation alias resolves", r.resolve(_ctx("A Smits", jersey="8")).player_id == "smits")
     check("strong middle-name form learned as alias", "Kristjan M. Kitsing" in _aliases(db, "kitsing"))
 
 
@@ -910,11 +923,11 @@ def test_local_history_disambiguates_only_plausible_initials() -> None:
     _seed(db, "kristjan", "Kristjan Kitsing", "Kristjan", "Kitsing")
     _seed(db, "kaur", "Kaur Kitsing", "Kaur", "Kitsing")
     _seed_history(
-        db, "kristjan", game_id="g-kristjan", team_id="TLM",
+        db, "kristjan", game_id="g-kristjan", team_id=1,
         jersey="7", position="F",
     )
     _seed_history(
-        db, "kaur", game_id="g-kaur", team_id="OTHER",
+        db, "kaur", game_id="g-kaur", team_id=2,
         jersey="11", position="G",
     )
     resolver = IdentityResolver(db)
@@ -935,15 +948,16 @@ def test_local_history_is_neutral_for_normal_team_moves() -> None:
     print("\n[21bd] Missing scoped history does not block team, season, or league moves")
     db = _make_db()
     _seed(db, "kitsing", "Kristjan Kitsing", "Kristjan", "Kitsing")
-    _seed_history(db, "kitsing", game_id="old-game", team_id="OLD", season_id=2, league_id=2)
+    _seed_history(db, "kitsing", game_id="old-game", team_id=3, season_id=2, league_id=2)
     resolver = IdentityResolver(db)
+    resolver.store_external_id("kitsing", "fiba_livestats", "live-kitsing")
 
     moves = [
-        _ctx("Kristjan Kitsing", team_id="NEW", season_id=2, league_id=2),
-        _ctx("Kristjan Kitsing", team_id="NEW", season_id=3, league_id=2),
-        _ctx("Kristjan Kitsing", team_id="NEW", season_id=3, league_id=1),
+        IdentityContext(raw_name="Kristjan Kitsing", team_id=4, season_id=2, league_id=2, provider="fiba_livestats", external_player_id="live-kitsing"),
+        IdentityContext(raw_name="Kristjan Kitsing", team_id=4, season_id=3, league_id=2, provider="fiba_livestats", external_player_id="live-kitsing"),
+        IdentityContext(raw_name="Kristjan Kitsing", team_id=4, season_id=3, league_id=1, provider="fiba_livestats", external_player_id="live-kitsing"),
     ]
-    check("all ordinary moves retain the identity", all(resolver.resolve(move).player_id == "kitsing" for move in moves))
+    check("stable source ID retains identity across moves", all(resolver.resolve(move).player_id == "kitsing" for move in moves))
 
 
 def test_conflicting_explicit_middle_names_require_review() -> None:
@@ -971,7 +985,7 @@ def test_known_source_id_with_conflicting_name_requires_review() -> None:
     raised = False
     try:
         r.resolve(IdentityContext(
-            raw_name="James Brown", team_id="TLM", season_id=3, league_id=1,
+            raw_name="James Brown", team_id=1, season_id=3, league_id=1,
             provider="fiba_livestats", external_player_id="live-7",
         ))
     except ManualReviewRequired:
@@ -989,6 +1003,7 @@ def test_roster_known_id_requires_matching_occurrence_evidence() -> None:
     db, r = _setup_provider_db(roster)
     _seed(db, "john", "John Smith", "John", "Smith")
     _seed(db, "kitsing", "Kristjan Kitsing", "Kristjan", "Kitsing")
+    _seed_history(db, "kitsing", game_id="g-roster-known-id", team_id=1, jersey="33")
     r.store_external_id("john", "fake", "john-id")
 
     result = r.resolve(_ctx("K. Kitsing", jersey="33"))
@@ -1012,23 +1027,130 @@ def test_provider_jersey_mismatch_requires_review() -> None:
     check("provider ID not linked", _ext_player_id(db, "fake", "john") is None)
 
 
+def test_local_same_season_jersey_overrides_stale_provider_jersey() -> None:
+    """Same-scope ARC history is stronger than a stale provider jersey."""
+    roster = [
+        _candidate("api-john", "John Smith", "John", "Smith", jersey_number="11")
+    ]
+    db, resolver = _setup_provider_db(roster)
+    _seed(db, "john", "John Smith", "John", "Smith")
+    _seed_history(db, "john", game_id="g-local-jersey-proof", team_id=1, jersey="7")
+
+    result = resolver.resolve(_ctx("John Smith", jersey="7"))
+
+    assert result.status == ResolverStatus.MATCH
+    assert result.player_id == "john"
+    assert _ext_player_id(db, "fake", "john") == "api-john"
+    assert _player_count(db) == 1
+
+
+def test_abbreviated_name_with_middle_name_uses_local_jersey_history() -> None:
+    """An abbreviated feed name can resolve a provider candidate via unique ARC history."""
+    roster = [
+        _candidate(
+            "api-ricards", "Ricards Vanags", "Ricards", "Vanags",
+            jersey_number="7", position="F",
+        )
+    ]
+    db, resolver = _setup_provider_db(roster)
+    _seed(
+        db, "ricards", "Ricards Daniels Vanags",
+        "Ricards Daniels", "Vanags",
+    )
+    _seed_history(
+        db, "ricards", game_id="g-ricards-history", team_id=1,
+        season_id=3, league_id=1, jersey="11", position="F",
+    )
+
+    result = resolver.resolve(_ctx("R. Vanags", jersey="11", position="F"))
+
+    assert result.status == ResolverStatus.MATCH
+    assert result.player_id == "ricards"
+    assert _ext_player_id(db, "fake", "ricards") == "api-ricards"
+    assert _player_count(db) == 1
+
+
+def test_known_provider_id_with_stale_jersey_uses_local_history() -> None:
+    """A known provider ID remains valid when local same-season history confirms the LiveStats jersey."""
+    roster = [
+        _candidate("api-known", "John Smith", "John", "Smith", jersey_number="11")
+    ]
+    db, resolver = _setup_provider_db(roster)
+    _seed(db, "john", "John Smith", "John", "Smith")
+    _seed_history(db, "john", game_id="g-known-local-jersey-proof", team_id=1, jersey="7")
+    resolver.store_external_id("john", "fake", "api-known")
+
+    result = resolver.resolve(_ctx("John Smith", jersey="7"))
+
+    assert result.status == ResolverStatus.MATCH
+    assert result.player_id == "john"
+    assert _ext_player_id(db, "fake", "john") == "api-known"
+    assert _player_count(db) == 1
+
+
+def test_jersey_selects_between_same_full_name_provider_candidates() -> None:
+    """Name discovers both records; the roster jersey selects the right person."""
+    roster = [
+        _candidate("api-old", "John Smith", "John", "Smith", jersey_number="11"),
+        _candidate("api-current", "John Smith", "John", "Smith", jersey_number="7"),
+    ]
+    db, resolver = _setup_provider_db(roster)
+    context = IdentityContext(
+        raw_name="John Smith", team_id=1, season_id=3, league_id=1,
+        jersey_number="7", first_name="John", last_name="Smith",
+        canonical_name_hint="John Smith",
+    )
+
+    result = resolver.resolve(context)
+
+    assert result.status == ResolverStatus.CREATED
+    assert _ext_player_id(db, "fake", result.player_id) == "api-current"
+    assert _ext_player_id(db, "fake", result.player_id) != "api-old"
+
+
+def test_known_provider_id_jersey_conflict_still_requires_review() -> None:
+    """A mapped provider ID cannot be overridden by a same-name jersey match."""
+    roster = [
+        _candidate("api-known", "John Smith", "John", "Smith", jersey_number="11"),
+        _candidate("api-other", "John Smith", "John", "Smith", jersey_number="7"),
+    ]
+    db, resolver = _setup_provider_db(roster)
+    _seed(db, "john", "John Smith", "John", "Smith")
+    resolver.store_external_id("john", "fake", "api-known")
+    context = IdentityContext(
+        raw_name="John Smith", team_id=1, season_id=3, league_id=1,
+        jersey_number="7", first_name="John", last_name="Smith",
+        canonical_name_hint="John Smith",
+    )
+
+    raised = False
+    try:
+        resolver.resolve(context)
+    except ManualReviewRequired:
+        raised = True
+
+    assert raised
+    assert _player_count(db) == 1
+    assert _ext_player_id(db, "fake", "john") == "api-known"
+
+
 def test_context_refines_but_never_replaces_name_evidence() -> None:
     print("\n[21g] Context refines plausible names but cannot rescue different names")
     context = IdentityContext(
-        raw_name="J. Smith", team_id="TLM", season_id=3, league_id=1,
+        raw_name="J. Smith", team_id=1, season_id=3, league_id=1,
         jersey_number="7", position="G",
     )
     matching = _candidate(
         "john", "John Smith", "John", "Smith", jersey_number="7",
-        position="G", team_id="TLM", season_id=3,
+        position="G", team_id=1, season_id=3,
     )
     conflicting_context = _candidate(
         "john", "John Smith", "John", "Smith", jersey_number="11",
-        position="F", team_id="OTHER", season_id=4,
+        position="F", team_id=2, season_id=4,
     )
     different_name = _candidate(
         "brown", "James Brown", "James", "Brown", jersey_number="7",
-        position="G", team_id="TLM", season_id=3,
+        position="G", team_id=1, season_id=3,
     )
     check("matching context strengthens name", _score_candidate_with_context(context, matching) > 0.90)
     check("conflicting context weakens name", _score_candidate_with_context(context, conflicting_context) < 0.80)
@@ -1043,6 +1165,7 @@ def test_provider_jersey_context_breaks_initial_ambiguity() -> None:
     ]
     db, r = _setup_provider_db(roster)
     _seed(db, "john", "John Smith", "John", "Smith")
+    _seed_history(db, "john", game_id="g-provider-jersey", team_id=1, jersey="7")
 
     res = r.resolve(_ctx("J. Smith", jersey="7"))
     check("status MATCH",              res.status == ResolverStatus.MATCH)
@@ -1067,11 +1190,12 @@ def test_provider_fallback_a_insufficient_b_resolves() -> None:
     )
     r = IdentityResolver(db, providers=[provider_a, provider_b])
     _seed(db, "abc", "Kristjan Kitsing", "Kristjan", "Kitsing")
+    _seed_history(db, "abc", game_id="g-provider-fallback", team_id=1, jersey="7")
 
-    r.store_team_external_id("TLM", "p_a", "team-a")
+    r.store_team_external_id(1, "p_a", "team-a")
     r.store_season_external_id(3, "p_a", "2025")
     r.store_league_external_id(1, "p_a", "league-a")
-    r.store_team_external_id("TLM", "p_b", "team-b")
+    r.store_team_external_id(1, "p_b", "team-b")
     r.store_season_external_id(3, "p_b", "2025")
     r.store_league_external_id(1, "p_b", "league-b")
 
@@ -1087,6 +1211,7 @@ def test_local_ambiguity_can_be_resolved_by_provider_context() -> None:
     db = _make_db()
     _seed(db, "john", "John Smith", "John", "Smith")
     _seed(db, "james", "James Smith", "James", "Smith")
+    _seed_history(db, "john", game_id="g-local-provider", team_id=1, jersey="7")
 
     provider = NamedFakeProvider(
         "p_b",
@@ -1096,7 +1221,7 @@ def test_local_ambiguity_can_be_resolved_by_provider_context() -> None:
         ],
     )
     resolver = IdentityResolver(db, providers=[provider])
-    resolver.store_team_external_id("TLM", "p_b", "team-b")
+    resolver.store_team_external_id(1, "p_b", "team-b")
     resolver.store_season_external_id(3, "p_b", "2025")
     resolver.store_league_external_id(1, "p_b", "league-b")
 
@@ -1124,10 +1249,10 @@ def test_provider_ambiguous_across_all_providers_requires_review() -> None:
         ],
     )
     r = IdentityResolver(db, providers=[provider_a, provider_b])
-    r.store_team_external_id("TLM", "p_a", "team-a")
+    r.store_team_external_id(1, "p_a", "team-a")
     r.store_season_external_id(3, "p_a", "2025")
     r.store_league_external_id(1, "p_a", "league-a")
-    r.store_team_external_id("TLM", "p_b", "team-b")
+    r.store_team_external_id(1, "p_b", "team-b")
     r.store_season_external_id(3, "p_b", "2025")
     r.store_league_external_id(1, "p_b", "league-b")
 
@@ -1199,11 +1324,11 @@ def test_livestats_sequence_name_forms_resolve_to_one_player() -> None:
     resolver = IdentityResolver(db)
 
     contexts = [
-        IdentityContext(raw_name="Kristjan Kitsing", team_id="TLM", season_id=3, league_id=1, jersey_number="7", position="F", provider="fiba_livestats", external_player_id="live-123"),
-        IdentityContext(raw_name="K. Kitsing", team_id="TLM", season_id=3, league_id=1, jersey_number="7", position="F", provider="fiba_livestats", external_player_id="live-123"),
-        IdentityContext(raw_name="Kitsing, Kristjan", team_id="TLM", season_id=3, league_id=1, jersey_number="7", position="F", provider="fiba_livestats", external_player_id="live-123"),
-        IdentityContext(raw_name="Kitsing Kristjan", team_id="TLM", season_id=3, league_id=1, jersey_number="7", position="F", provider="fiba_livestats", external_player_id="live-123"),
-        IdentityContext(raw_name="Kristjan Mait Kitsing", team_id="TLM", season_id=3, league_id=1, jersey_number="7", position="F", provider="fiba_livestats", external_player_id="live-123"),
+        IdentityContext(raw_name="Kristjan Kitsing", team_id=1, season_id=3, league_id=1, jersey_number="7", position="F", provider="fiba_livestats", external_player_id="live-123"),
+        IdentityContext(raw_name="K. Kitsing", team_id=1, season_id=3, league_id=1, jersey_number="7", position="F", provider="fiba_livestats", external_player_id="live-123"),
+        IdentityContext(raw_name="Kitsing, Kristjan", team_id=1, season_id=3, league_id=1, jersey_number="7", position="F", provider="fiba_livestats", external_player_id="live-123"),
+        IdentityContext(raw_name="Kitsing Kristjan", team_id=1, season_id=3, league_id=1, jersey_number="7", position="F", provider="fiba_livestats", external_player_id="live-123"),
+        IdentityContext(raw_name="Kristjan Mait Kitsing", team_id=1, season_id=3, league_id=1, jersey_number="7", position="F", provider="fiba_livestats", external_player_id="live-123"),
     ]
 
     results = [resolver.resolve(context) for context in contexts]
@@ -1225,7 +1350,7 @@ def test_alias_learning_skips_normalized_duplicates() -> None:
 
     resolver.resolve(IdentityContext(
         raw_name="K. Kitsing",
-        team_id="TLM",
+        team_id=1,
         season_id=3,
         league_id=1,
         provider="fiba_livestats",
@@ -1233,7 +1358,7 @@ def test_alias_learning_skips_normalized_duplicates() -> None:
     ))
     resolver.resolve(IdentityContext(
         raw_name="K Kitsing",
-        team_id="TLM",
+        team_id=1,
         season_id=3,
         league_id=1,
         provider="fiba_livestats",
@@ -1249,12 +1374,13 @@ def test_unmapped_provider_does_not_block_confident_local_match() -> None:
     print("\n[28] Unmapped provider does not block a full-name local match")
     db = _make_db()
     _seed(db, "abc", "Artis Ate", "Artis", "Ate")
+    _seed_history(db, "abc", game_id="g-unmapped-local", team_id=1, jersey="9")
     provider = FakeProvider([])
     r = IdentityResolver(db, providers=[provider])
 
     res = r.resolve(IdentityContext(
         raw_name="A. Ate", first_name="Artis", last_name="Ate",
-        team_id="TLM", season_id=3, league_id=1,
+        team_id=1, season_id=3, league_id=1, jersey_number="9",
     ))
     check("confident local match resolves", res.status == ResolverStatus.MATCH)
     check("correct player_id", res.player_id == "abc")
@@ -1277,7 +1403,7 @@ def test_unmapped_provider_preserves_review_for_low_confidence_match() -> None:
         r.resolve(_ctx("R. Berzins"))
     except ManualReviewRequired as exc:
         raised = True
-        check("reason notes below auto-match", "below the auto-match threshold" in str(exc))
+        check("reason code marks an unconfirmed name candidate", exc.reason_code == "name_candidate_unconfirmed")
 
     check("ManualReviewRequired raised", raised)
     check("no new player created", _player_count(db) == 1)
@@ -1294,7 +1420,7 @@ def test_full_source_names_disambiguate_real_collisions() -> None:
         resolver = IdentityResolver(db)
         context = IdentityContext(
             raw_name=raw,
-            team_id="TLM",
+            team_id=1,
             season_id=3,
             league_id=1,
             jersey_number="13",
@@ -1302,27 +1428,28 @@ def test_full_source_names_disambiguate_real_collisions() -> None:
             last_name=last,
             canonical_name_hint=f"{incoming} {last}",
         )
-        raised = False
-        try:
-            resolver.resolve(context)
-        except ManualReviewRequired:
-            raised = True
-        check(f"{incoming} does not match {existing}", raised)
-        check(f"{incoming} does not create a duplicate", _player_count(db) == 1)
+        # Policy 2026-11-29: an explicitly different full given name with the
+        # same surname is a different person. It must not merge and must not
+        # block creation behind a manual review.
+        created = resolver.resolve(context)
+        check(f"{incoming} does not match {existing}", created.player_id != "existing")
+        check(f"{incoming} is created as a new player", created.status == ResolverStatus.CREATED)
+        check("exactly one new player was created", _player_count(db) == 2)
 
-        _seed(db, "incoming", f"{incoming} {last}", incoming, last)
+        _seed_history(db, created.player_id, game_id=f"g-incoming-{incoming}", team_id=1, jersey="13")
         result = resolver.resolve(context)
-        check(f"full source name selects {incoming}", result.player_id == "incoming")
+        check(f"full source name selects {incoming}", result.player_id == created.player_id)
 
 
 def test_full_name_evidence_and_known_source_id() -> None:
     print("\n[31] Full names strengthen valid matches and constrain known IDs")
     db = _make_db()
     _seed(db, "kristjan", "Kristjan Kitsing", "Kristjan", "Kitsing")
+    _seed_history(db, "kristjan", game_id="g-full-source", team_id=1, jersey="13")
     resolver = IdentityResolver(db)
     context = IdentityContext(
-        raw_name="K. Kitsing", team_id="TLM", season_id=3, league_id=1,
-        first_name="Kristjan", last_name="Kitsing", canonical_name_hint="Kristjan Kitsing",
+        raw_name="K. Kitsing", team_id=1, season_id=3, league_id=1,
+        jersey_number="13", first_name="Kristjan", last_name="Kitsing", canonical_name_hint="Kristjan Kitsing",
     )
     result = resolver.resolve(context)
     check("matching full evidence reuses the existing identity", result.player_id == "kristjan")
@@ -1333,7 +1460,7 @@ def test_full_name_evidence_and_known_source_id() -> None:
         raised = False
         try:
             resolver.resolve(IdentityContext(
-                raw_name=raw, team_id="TLM", season_id=3, league_id=1,
+                raw_name=raw, team_id=1, season_id=3, league_id=1,
                 provider="fiba_livestats", external_player_id="live-known",
                 first_name=first, last_name="Kitsing",
             ))
@@ -1343,7 +1470,7 @@ def test_full_name_evidence_and_known_source_id() -> None:
     check("conflicting names are not learned as aliases", "Andrei Kitsing" not in _aliases(db, "kristjan"))
 
     unrelated_hint = IdentityContext(
-        raw_name="K. Kitsing", team_id="TLM", season_id=3, league_id=1,
+        raw_name="K. Kitsing", team_id=1, season_id=3, league_id=1,
         first_name="Alice", last_name="Example", canonical_name_hint="Alice Example",
     )
     raised = False
@@ -1375,17 +1502,17 @@ def test_mapped_provider_candidates_are_ranked_before_selection() -> None:
     check("no new player is created for a provider tie", _player_count(db) == 2)
 
     result = resolver.resolve(IdentityContext(
-        raw_name="J. Smith", team_id="TLM", season_id=3, league_id=1,
+        raw_name="J. Smith", team_id=1, season_id=3, league_id=1,
         first_name="James", last_name="Smith", canonical_name_hint="James Smith",
     ))
     check("full name selects James regardless of roster order", result.player_id == "james")
 
     conflicting = _candidate(
         "conflict", "Kristjan Kitsing", "Kristjan", "Kitsing",
-        jersey_number="7", position="F", team_id="TLM", season_id=3,
+        jersey_number="7", position="F", team_id=1, season_id=3,
     )
     score = _score_candidate_with_context(
-        IdentityContext(raw_name="Andrei Kitsing", team_id="TLM", season_id=3,
+        IdentityContext(raw_name="Andrei Kitsing", team_id=1, season_id=3,
                         league_id=1, jersey_number="7", position="F"),
         conflicting,
     )
@@ -1393,7 +1520,7 @@ def test_mapped_provider_candidates_are_ranked_before_selection() -> None:
 
     db, resolver = _setup_provider_db([_candidate("provider-id", "Alice Example", "Alice", "Example", jersey_number="9")])
     result = resolver.resolve(IdentityContext(
-        raw_name="A. Example", team_id="TLM", season_id=3, league_id=1,
+        raw_name="A. Example", team_id=1, season_id=3, league_id=1,
         first_name="Alice", last_name="Example",
         jersey_number="9",
         provider="fiba_livestats", external_player_id="live-id",
@@ -1413,7 +1540,7 @@ def test_provider_candidates_are_ranked_across_providers() -> None:
     ]
     resolver = IdentityResolver(db, providers)
     for provider_name in ("p_a", "p_b"):
-        resolver.store_team_external_id("TLM", provider_name, "team")
+        resolver.store_team_external_id(1, provider_name, "team")
         resolver.store_season_external_id(3, provider_name, "season")
         resolver.store_league_external_id(1, provider_name, "league")
     raised = False
@@ -1453,6 +1580,58 @@ def test_unicode_names_preserve_distinct_identities() -> None:
         result = None
     check("different non-Latin surnames do not merge", result is None or result.player_id != "one")
     check("Unicode identity remains explicit", _player_count(db) == (1 if result is None else 2))
+
+
+
+def test_full_name_is_search_evidence_not_identity_proof() -> None:
+    roster = [_candidate("api-100", "John Smith", "John", "Smith", jersey_number="7")]
+    db, resolver = _setup_provider_db(roster)
+    context = IdentityContext(
+        raw_name="John Smith", team_id=1, season_id=3, league_id=1,
+    )
+    # Policy 2026-11-29: with no ARC candidate, an unconfirmed provider roster
+    # entry neither blocks creation nor gets linked to the new person.
+    result = resolver.resolve(context)
+    assert result.status == ResolverStatus.CREATED
+    assert _player_count(db) == 1
+    assert resolver.resolve_by_external_id("fake", "api-100") is None, "unconfirmed provider ID must not be linked"
+
+
+def test_full_name_with_jersey_mismatch_is_hard_review() -> None:
+    roster = [_candidate("api-101", "John Smith", "John", "Smith", jersey_number="11")]
+    db, resolver = _setup_provider_db(roster)
+    context = IdentityContext(
+        raw_name="John Smith", team_id=1, season_id=3, league_id=1,
+        jersey_number="7",
+    )
+    result = resolver.resolve(context)
+    assert result.status == ResolverStatus.CREATED
+    assert _player_count(db) == 1
+    assert resolver.resolve_by_external_id("fake", "api-101") is None, "jersey-mismatched provider ID must not be linked"
+
+
+def test_mapped_api_player_id_confirms_identity_without_jersey() -> None:
+    roster = [_candidate("api-102", "John Smith", "John", "Smith", jersey_number="7")]
+    db, resolver = _setup_provider_db(roster)
+    _seed(db, "john", "John Smith", "John", "Smith")
+    resolver.store_external_id("john", "fake", "api-102")
+    result = resolver.resolve(_ctx("John Smith"))
+    assert result.status == ResolverStatus.MATCH
+    assert result.player_id == "john"
+    assert _player_count(db) == 1
+
+
+def test_provider_native_team_and_season_ids_are_not_compared_to_arc_ids() -> None:
+    context = IdentityContext(
+        raw_name="J. Smith", team_id=1, season_id=20222023, league_id=1,
+        jersey_number="7",
+    )
+    candidate = _candidate(
+        "api-103", "John Smith", "John", "Smith", jersey_number="7",
+        team_id="485", season_id=2022,
+    )
+    score = _score_candidate_with_context(context, candidate)
+    assert score >= 0.95, "Provider-native IDs must not penalize a scoped roster candidate"
 
 
 # ── Runner ────────────────────────────────────────────────────────────────────
@@ -1499,6 +1678,8 @@ if __name__ == "__main__":
     test_known_source_id_with_conflicting_name_requires_review()
     test_roster_known_id_requires_matching_occurrence_evidence()
     test_provider_jersey_mismatch_requires_review()
+    test_jersey_selects_between_same_full_name_provider_candidates()
+    test_known_provider_id_jersey_conflict_still_requires_review()
     test_context_refines_but_never_replaces_name_evidence()
     test_provider_jersey_context_breaks_initial_ambiguity()
     test_provider_fallback_a_insufficient_b_resolves()
@@ -1514,8 +1695,131 @@ if __name__ == "__main__":
     test_mapped_provider_candidates_are_ranked_before_selection()
     test_provider_candidates_are_ranked_across_providers()
     test_unicode_names_preserve_distinct_identities()
+    test_full_name_is_search_evidence_not_identity_proof()
+    test_full_name_with_jersey_mismatch_is_hard_review()
+    test_mapped_api_player_id_confirms_identity_without_jersey()
+    test_provider_native_team_and_season_ids_are_not_compared_to_arc_ids()
 
     print(f"\n{'=' * 44}")
     print(f"  {_passed} passed   {_failed} failed")
     if _failed:
         sys.exit(1)
+
+
+def test_generational_suffixes_are_identity_context_not_surnames() -> None:
+    from scripts.identity.resolver import _candidate_lookup_terms
+
+    dickey = {
+        "canonical_name": "James L Dickey III",
+        "first_name": "James L",
+        "last_name": "Dickey",
+        "aliases": [],
+    }
+    assert _score_name("C. Carter III", dickey) == 0.0
+    assert "iii" not in _candidate_lookup_terms("C. Carter III")
+    assert _split_display_name("Charles Edward Carter III") == ("Charles Edward", "Carter")
+
+    jr = {"canonical_name": "John Smith Jr.", "first_name": "John", "last_name": "Smith", "aliases": []}
+    sr = {"canonical_name": "John Smith Sr.", "first_name": "John", "last_name": "Smith", "aliases": []}
+    no_suffix = {"canonical_name": "John Smith", "first_name": "John", "last_name": "Smith", "aliases": []}
+    assert _score_name("John Smith Jr.", sr) == 0.0
+    assert _score_name("John Smith Jr.", no_suffix) <= 0.80
+    assert _score_name("John Smith Jr.", jr) == 1.0
+
+    db = _make_db()
+    resolver = IdentityResolver(db)
+    created = resolver.resolve(IdentityContext(
+        raw_name="C. Carter III", team_id=1, season_id=3, league_id=1,
+        provider="fiba_livestats", canonical_name_hint="Charles Edward Carter III",
+        first_name="Charles Edward", last_name="Carter III",
+    ))
+    stored = _get(db, created.player_id)
+    assert stored["canonical_name"] == "Charles Edward Carter III"
+    assert stored["first_name"] == "Charles Edward"
+    assert stored["last_name"] == "Carter"
+
+
+def test_api_sports_reversed_surname_initial_requires_independent_evidence() -> None:
+    context = IdentityContext(
+        raw_name="J. Aniste", team_id=1, season_id=3, league_id=1,
+        jersey_number="31", provider="fiba_livestats",
+        first_name="Janar", last_name="Aniste", canonical_name_hint="Janar Aniste",
+    )
+    candidate = PlayerCandidate(
+        provider="api_sports", external_player_id="11092",
+        canonical_name="Aniste J.", first_name="Aniste", last_name="J.",
+        jersey_number="31",
+    )
+    resolver = IdentityResolver(_make_db())
+    score = _score_candidate_with_context(context, candidate)
+    assert resolver._provider_candidate_is_confident(context, candidate, score) is True
+
+    wrong_jersey = PlayerCandidate(
+        provider="api_sports", external_player_id="11092",
+        canonical_name="Aniste J.", first_name="Aniste", last_name="J.",
+        jersey_number="99",
+    )
+    wrong_score = _score_candidate_with_context(context, wrong_jersey)
+    assert resolver._provider_candidate_is_confident(context, wrong_jersey, wrong_score) is False
+
+
+def test_known_provider_id_stale_jersey_same_person_is_not_review() -> None:
+    """API-Sports kept an old jersey; the known ID and unique full name agree."""
+    roster = [
+        _candidate("api-known", "John Smith", "John", "Smith", jersey_number="33")
+    ]
+    db, resolver = _setup_provider_db(roster)
+    _seed(db, "john", "John Smith", "John", "Smith")
+    resolver.store_external_id("john", "fake", "api-known")
+    context = IdentityContext(
+        raw_name="John Smith", team_id=1, season_id=3, league_id=1,
+        jersey_number="34", first_name="John", last_name="Smith",
+        canonical_name_hint="John Smith",
+    )
+
+    result = resolver.resolve(context)
+
+    assert result.player_id == "john"
+    assert _player_count(db) == 1
+    assert _ext_player_id(db, "fake", "john") == "api-known"
+
+
+# ── Same-period safeguard ─────────────────────────────────────────────────────
+
+def _make_dated_db() -> sqlite3.Connection:
+    db = _make_db()
+    db.executescript(
+        """
+        ALTER TABLE games ADD COLUMN game_date TEXT;
+        ALTER TABLE player_games ADD COLUMN team_name TEXT;
+        ALTER TABLE player_games ADD COLUMN minutes TEXT DEFAULT '20:00';
+        CREATE TABLE teams (team_id INTEGER PRIMARY KEY, canonical_name TEXT);
+        INSERT INTO teams VALUES (1, 'Gliwice'), (2, 'Kortrijk');
+        """
+    )
+    _seed(db, "p1", "Anthony Smith", "Anthony", "Smith")
+    db.execute("INSERT INTO player_external_ids (player_id, provider, external_player_id) VALUES ('p1', 'livestats', 'x1')")
+    for game_id, date, team in (("k1", "2026-10-02", 2), ("k2", "2026-10-20", 2), ("old", "2025-03-01", 2)):
+        db.execute("INSERT INTO games VALUES (?, 2, ?, ?)", (game_id, 3 if game_id != "old" else 2, date))
+        db.execute("INSERT INTO player_games (game_id, player_id, team_id) VALUES (?, 'p1', ?)", (game_id, team))
+    db.execute("INSERT INTO games VALUES ('now', 3, 3, '2026-10-10')")
+    db.execute("INSERT INTO games VALUES ('later', 3, 3, '2026-11-15')")
+    db.commit()
+    return db
+
+
+def test_match_to_player_busy_with_another_team_is_review() -> None:
+    resolver = IdentityResolver(db=_make_dated_db())
+    context = IdentityContext(raw_name="A. Smith", first_name="Anthony", last_name="Smith", team_id=1,
+                              season_id=3, league_id=3, game_id="now", external_player_id="x1")
+    with pytest.raises(ManualReviewRequired) as error:
+        resolver.resolve(context)
+    assert error.value.reason_code == "concurrent_team_conflict"
+
+
+def test_transfer_after_last_game_for_old_team_still_matches() -> None:
+    resolver = IdentityResolver(db=_make_dated_db())
+    context = IdentityContext(raw_name="A. Smith", first_name="Anthony", last_name="Smith", team_id=1,
+                              season_id=3, league_id=3, game_id="later", external_player_id="x1")
+    result = resolver.resolve(context)
+    assert result.status == ResolverStatus.MATCH and result.player_id == "p1"

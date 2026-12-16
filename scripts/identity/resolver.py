@@ -28,6 +28,24 @@ _MATCH        = 0.75
 _MIN_SEP      = 0.15
 _REVIEW_FLOOR = 0.50
 
+# Provider namespace for LiveStats headshot asset keys (player_external_ids).
+_PHOTO_PROVIDER = "livestats_photo"
+
+# Provider review outcomes that only mean "could not confirm"; confirmed local
+# evidence may still resolve the occurrence. Contradictions are never soft.
+_SOFT_PROVIDER_REASONS = frozenset({
+    "provider_unconfirmed",
+    "provider_ambiguous",
+    "provider_jersey_conflict",
+    "provider_conflict",
+})
+
+# Generational suffixes are identity context, never surname tokens.
+_NAME_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv", "v"})
+
+
+_PROVIDER_LABELS = {"basket": "Basket.ee", "api_sports": "API-Sports", "bnxt": "BNXT"}
+
 
 class IdentityResolver:
     """Coordinator for the ARC Identity v2 resolution flow.
@@ -54,9 +72,13 @@ class IdentityResolver:
         providers: Sequence[IdentityProvider] = (),
         roster_cache: RosterCache | None = None,
         provider_priority_by_league: Mapping[int, Sequence[str]] | None = None,
+        signal_required_leagues: Sequence[int] = (),
     ) -> None:
+        """*signal_required_leagues*: leagues whose cross-team/season full-name
+        matches additionally need a corroborating signal (stricter policy,
+        config/leagues.json "identity_require_cross_season_signal": true)."""
         db.row_factory = sqlite3.Row
-        db.create_function("normalize_alias", 1, _normalize_alias_sql)
+        db.create_function("normalize_alias", 1, _normalize_alias_sql, deterministic=True)
         self._db = db
         self._providers = tuple(providers)
         self._roster_cache = roster_cache
@@ -68,6 +90,7 @@ class IdentityResolver:
             tuple[str, int, int, int], tuple[str, str, str]
         ] = {}
         self._logged_missing_mappings: set[tuple[str, int, int, int, tuple[str, ...]]] = set()
+        self._signal_required_leagues = frozenset(int(league) for league in signal_required_leagues)
 
     @property
     def providers(self) -> tuple[IdentityProvider, ...]:
@@ -92,31 +115,90 @@ class IdentityResolver:
     # ── Public interface ──────────────────────────────────────────────────────
 
     def resolve(self, context: IdentityContext) -> ResolverResult:
+        """Resolve an occurrence; never to a player who is busy with another team.
+
+        Two people can share a name ("Anthony Smith"); one person cannot play
+        for two teams in the same period. A match to an ARC player who has
+        games for another team both before and after this game in the same
+        season is a different person: review instead of merging. A normal
+        transfer (old team only before, new team only after) is unaffected.
+        """
+        result = self._resolve_unchecked(context)
+        if result.status == ResolverStatus.MATCH and result.player_id is not None:
+            clash = self._concurrent_other_team(result.player_id, context)
+            if clash:
+                raise ManualReviewRequired(
+                    f"{context.raw_name!r} matched ARC player {result.player_id}, who plays for "
+                    f"another team in the same period ({clash}); one person cannot play for two "
+                    "teams at once.",
+                    reason_code="concurrent_team_conflict",
+                )
+        return result
+
+    def _concurrent_other_team(self, player_id: int | str, context: IdentityContext) -> str | None:
+        if not context.game_id:
+            return None
+        try:
+            return self._query_concurrent_other_team(player_id, context)
+        except sqlite3.OperationalError:  # minimal databases without game tables
+            return None
+
+    def _query_concurrent_other_team(self, player_id: int | str, context: IdentityContext) -> str | None:
+        row = self._db.execute(
+            "SELECT game_date FROM games WHERE game_id = ?", (context.game_id,)
+        ).fetchone()
+        if row is None or not row["game_date"]:
+            return None
+        clash = self._db.execute(
+            """
+            SELECT COALESCE(t.canonical_name, pg.team_name) AS team
+            FROM player_games pg
+            JOIN games g ON g.game_id = pg.game_id
+            LEFT JOIN teams t ON t.team_id = pg.team_id
+            WHERE pg.player_id = :player AND g.season_id = :season
+              AND pg.team_id IS NOT NULL AND pg.team_id != :team AND pg.game_id != :game
+              AND COALESCE(pg.minutes, '') NOT IN ('', '0:00', '00:00')  -- listed, did not play
+            GROUP BY pg.team_id
+            HAVING MIN(g.game_date) < :date AND MAX(g.game_date) > :date
+            LIMIT 1
+            """,
+            {"player": player_id, "season": context.season_id, "team": context.team_id,
+             "game": context.game_id, "date": row["game_date"]},
+        ).fetchone()
+        return str(clash["team"]) if clash else None
+
+    def _resolve_unchecked(self, context: IdentityContext) -> ResolverResult:
         """Resolve one parser-supplied player occurrence to a persistent ARC player_id.
 
-          Resolution order:
+        Evidence order (identity_spec.md §4; names only discover candidates):
 
-          A. Existing ARC name/alias matching, using context to refine plausible
-              candidates. Strong local matches are returned immediately.
-          B. Configured provider rosters are consulted when local evidence is
-              uncertain or unavailable; ambiguous evidence raises review.
-          C. Create a new unverified ARC player when no reliable match is found.
+        1. A confirmed source external ID (LiveStats playerId when supplied).
+        2. A LiveStats headshot key already linked to an ARC player, when the
+           names agree. A photo never causes a review: different people never
+           share a key in practice, but placeholders must not block imports.
+        3. Local ARC candidates confirmed by same team/season jersey history.
+        4. Local cross-season rule: the full source name matches exactly one
+           ARC player and one corroborating signal exists (same ARC team in
+           another season, or the same jersey in an earlier appearance).
+        5. Provider rosters (Basket.ee, API-Sports) with ID/jersey evidence.
+        6. Otherwise review when plausible candidates exist, or create.
         """
-        # A source-player ID that has already been confirmed is stronger than a
-        # name form.  LiveStats importers use this path for stable feed IDs.
         if context.external_player_id:
             existing_id = self._find_by_external_id(
                 context.provider, context.external_player_id
             )
             if existing_id:
                 score = self._score_existing_player(existing_id, context.raw_name, context)
-                if score < _MATCH:
+                if score < _MATCH or self._has_local_jersey_conflict(existing_id, context):
                     raise ManualReviewRequired(
                         f"Source external ID {context.provider!r}/"
                         f"{context.external_player_id!r} maps to {existing_id!r}, "
-                        f"but its name evidence conflicts with {context.raw_name!r}."
+                        f"but its name or same-team/season jersey evidence conflicts "
+                        f"with {context.raw_name!r}.",
+                        reason_code="external_id_conflict",
                     )
                 self._maybe_add_alias(existing_id, context.raw_name, context.provider)
+                self._store_context_external_id(existing_id, context)
                 return ResolverResult(
                     status=ResolverStatus.MATCH,
                     player_id=existing_id,
@@ -124,54 +206,50 @@ class IdentityResolver:
                     provider=context.provider,
                 )
 
-        # Path A: existing ARC name/alias matching.
-        candidates = self._search_candidates(context.raw_name, context)
+        photo_match = self._photo_confirmed_identity(context)
+        if photo_match is not None:
+            self._maybe_add_alias(photo_match, context.raw_name, context.provider)
+            self._store_context_external_id(photo_match, context)
+            return ResolverResult(
+                status=ResolverStatus.MATCH,
+                player_id=photo_match,
+                confidence=0.97,
+                provider=_PHOTO_PROVIDER,
+            )
+
+        candidates = [
+            candidate
+            for candidate in self._search_candidates(context.raw_name, context)
+            if not self._is_different_person_by_full_name(candidate, context)
+        ]
         local_result: ResolverResult | None = None
-
-        if candidates:
-            local_result = self._evaluate_candidates(candidates, context)
-            if context.ambiguous_source_name_group:
-                local_result = None
-                local_review_error = ManualReviewRequired(
-                    f"Duplicate LiveStats name {context.raw_name!r} requires independent roster or player-ID evidence.",
-                    details={"candidate_players": _local_candidate_details(candidates)},
-                )
-            else:
-                local_review_error = None
-
-            if local_result is not None and local_result.confidence >= _STRONG_MATCH:
-                self._store_context_external_id(local_result.player_id, context)
-                return local_result
-
-            if local_result is None and local_review_error is None:
-                top_score = candidates[0]["_score"]
-                if top_score >= _REVIEW_FLOOR:
-                    local_review_error = ManualReviewRequired(
-                        f"Ambiguous identity for {context.raw_name!r}: "
-                        f"best score {top_score:.2f} is below the auto-match threshold "
-                        "and above the creation floor. Manual review required."
-                    )
-                else:
-                    local_review_error = None
-            elif local_result is not None:
-                local_review_error = None
-        else:
-            local_review_error = None
+        local_review_error: ManualReviewRequired | None = None
 
         if context.ambiguous_source_name_group and not context.external_player_id:
-            local_result = None
-            if local_review_error is None:
+            # Two roster entries share the display name and the feed does not
+            # separate them by full name or ID: only provider evidence can.
+            local_review_error = ManualReviewRequired(
+                f"Duplicate LiveStats name {context.raw_name!r} requires independent roster or player-ID evidence.",
+                details={"candidate_players": _local_candidate_details(candidates)},
+                reason_code="duplicate_source_name",
+            )
+        elif candidates:
+            local_result = self._evaluate_candidates(candidates, context)
+            if local_result is not None and not self._has_local_jersey_match(
+                local_result.player_id, context
+            ):
+                local_result = None
+            if local_result is None:
+                local_result = self._unique_full_name_match(candidates, context)
+            if local_result is None and candidates[0]["_score"] >= _REVIEW_FLOOR:
                 local_review_error = ManualReviewRequired(
-                    f"Duplicate LiveStats name {context.raw_name!r} requires independent roster or player-ID evidence.",
+                    f"Name search found ARC candidate(s) for {context.raw_name!r} "
+                    f"(best score {candidates[0]['_score']:.2f}), but no team/season jersey, "
+                    "cross-season or provider evidence confirms one. Manual review required.",
                     details={"candidate_players": _local_candidate_details(candidates)},
+                    reason_code="name_candidate_unconfirmed",
                 )
 
-        if local_result is not None and not self._providers:
-            self._store_context_external_id(local_result.player_id, context)
-            return local_result
-
-        # Path B: provider roster evidence can resolve local ambiguity, but does
-        # not override a strong local match already returned above.
         provider_review_error: ManualReviewRequired | None = None
         if self._providers:
             try:
@@ -180,18 +258,57 @@ class IdentityResolver:
                 provider_review_error = exc
             else:
                 if result is not None:
+                    if local_result is not None and result.player_id != local_result.player_id:
+                        raise ManualReviewRequired(
+                            f"Provider evidence identifies {context.raw_name!r} as ARC player "
+                            f"{result.player_id!r}, but local ARC evidence identifies "
+                            f"{local_result.player_id!r}.",
+                            details={"candidate_players": _local_candidate_details(candidates)},
+                            reason_code="provider_local_conflict",
+                        )
                     self._store_context_external_id(result.player_id, context)
                     return result
 
         if provider_review_error is not None:
-            raise provider_review_error
-        if local_review_error is not None:
-            raise local_review_error
+            code = provider_review_error.reason_code
+            mapped = provider_review_error.details.get("mapped_arc_player_id")
+            stale_provider_jersey = (
+                code == "provider_known_id_conflict"
+                and local_result is not None
+                and mapped is not None
+                and str(mapped) == str(local_result.player_id)
+                and not provider_review_error.details.get("other_jersey_match")
+            )
+            # A known provider ID that already maps to the ARC player local
+            # evidence found is the same person; only the provider's jersey is
+            # stale (e.g. API-Sports kept last season's number).
+            if not stale_provider_jersey and code not in _SOFT_PROVIDER_REASONS:
+                # A contradiction that involves an existing ARC identity.
+                raise provider_review_error
+            if local_result is None and local_review_error is None and candidates:
+                raise provider_review_error
+            # Otherwise the provider merely could not pin down *its own* roster
+            # entry (missing/stale jersey, ambiguous roster, providers that
+            # disagree with each other). That says nothing against confirmed
+            # local evidence, and when ARC has no plausible candidate at all
+            # the occurrence is a new person either way: create it without
+            # linking any provider ID. Local review errors still apply below.
+
         if local_result is not None:
+            self._maybe_add_alias(local_result.player_id, context.raw_name, context.provider)
             self._store_context_external_id(local_result.player_id, context)
             return local_result
+        if local_review_error is not None:
+            raise local_review_error
+        if candidates:
+            raise ManualReviewRequired(
+                f"Name search found an existing ARC identity for {context.raw_name!r}, "
+                "but no independent player-ID or jersey evidence confirms it.",
+                details={"candidate_players": _local_candidate_details(candidates)},
+                reason_code="name_candidate_unconfirmed",
+            )
 
-        # Path C: no plausible match anywhere — create a new unverified player.
+        # No plausible identity was found in ARC or any configured provider.
         player_id = self._create_player(context)
         self._store_context_external_id(player_id, context)
         return ResolverResult(
@@ -199,6 +316,118 @@ class IdentityResolver:
             player_id=player_id,
             confidence=0.0,
         )
+
+    def create_player_for_context(self, context: IdentityContext) -> int:
+        """Create a new ARC player for a human-confirmed 'new player' decision."""
+        player_id = self._create_player(context)
+        self._store_context_external_id(player_id, context)
+        return player_id
+
+    # ── Extra evidence paths ──────────────────────────────────────────────────
+
+    def _photo_confirmed_identity(self, context: IdentityContext) -> int | str | None:
+        if not context.photo_key:
+            return None
+        mapped = self._find_by_external_id(_PHOTO_PROVIDER, context.photo_key)
+        if mapped is None:
+            return None
+        if self._score_existing_player(mapped, context.raw_name, context) < _MATCH:
+            _LOGGER.info(
+                "Ignoring photo key %s for %r: linked ARC player %s has a different name",
+                context.photo_key, context.raw_name, mapped,
+            )
+            return None
+        if self._has_local_jersey_conflict(mapped, context):
+            return None
+        return mapped
+
+    def _is_different_person_by_full_name(
+        self, candidate: dict, context: IdentityContext
+    ) -> bool:
+        """Full first names that explicitly conflict are not a plausible match.
+
+        "Kardo Kilk" vs ARC "Karmo Kilk" scores 0.50 (same surname, different
+        full given name). Such a candidate must neither be merged nor block
+        creating the new person. Exception: the candidate already wore this
+        jersey for this team and season, which points to a spelling variant.
+        """
+        full_names = _full_source_names(context)
+        if not full_names:
+            return False
+        if max(_score_name(name, candidate) for name in full_names) > _REVIEW_FLOOR:
+            return False
+        return not self._has_local_jersey_match(candidate["player_id"], context)
+
+    def _unique_full_name_match(
+        self, candidates: list[dict], context: IdentityContext
+    ) -> ResolverResult | None:
+        """Unique full-name match across teams and seasons (decision 2026-11-29).
+
+        Requires a full first+last source name (never initials), exactly one
+        ARC candidate whose full name matches it strongly (>= 0.90, so a
+        recorded middle name still matches), and no other candidate with a
+        plausible full-name score. Measured on all 1131 EstLatBL games: 5
+        manual decisions instead of 84, no suspicious merge found. Leagues
+        listed in *signal_required_leagues* additionally need one signal: the
+        same ARC team (any season) or the same jersey in an earlier
+        appearance. The one-person-per-game guard applies in the bridge.
+        """
+        full_names = _full_source_names(context)
+        if not full_names:
+            return None
+        exact: list[dict] = []
+        plausible_other = False
+        for candidate in candidates:
+            scores = [_score_name(name, candidate) for name in full_names]
+            # >= 0.90 also accepts a recorded middle name
+            # ("Arturs Vucins" vs ARC "Arturs Henrijs Vucins").
+            if min(scores) >= _STRONG_MATCH:
+                exact.append(candidate)
+            elif max(scores) >= _MATCH:
+                plausible_other = True
+        if len(exact) != 1 or plausible_other:
+            return None
+        player_id = exact[0]["player_id"]
+        # A different jersey in this team/season is not a contradiction here:
+        # with a unique full name on the same team it is a jersey change
+        # (seen in real EstLatBL data). The one-person-per-game guard still
+        # applies in the bridge.
+        if (
+            context.league_id in self._signal_required_leagues
+            and not self._has_cross_season_signal(player_id, context)
+        ):
+            return None
+        return ResolverResult(
+            status=ResolverStatus.MATCH,
+            player_id=player_id,
+            confidence=0.92,
+        )
+
+    def _has_cross_season_signal(self, player_id: int | str, context: IdentityContext) -> bool:
+        try:
+            row = self._db.execute(
+                """
+                SELECT
+                    MAX(CASE WHEN pg.team_id = :team_id AND g.league_id = :league_id
+                              THEN 1 ELSE 0 END) AS same_team,
+                    MAX(CASE WHEN :jersey IS NOT NULL
+                              AND TRIM(CAST(pg.shirt_number AS TEXT)) = TRIM(:jersey)
+                              THEN 1 ELSE 0 END) AS same_jersey
+                FROM player_games pg
+                JOIN games g ON g.game_id = pg.game_id
+                WHERE pg.player_id = :player_id
+                """,
+                {
+                    "player_id": player_id,
+                    "team_id": context.team_id,
+                    "league_id": context.league_id,
+                    "season_id": context.season_id,
+                    "jersey": str(context.jersey_number) if context.jersey_number else None,
+                },
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return False
+        return bool(row and (row["same_team"] or row["same_jersey"]))
 
     def resolve_by_external_id(
         self, provider: str, external_player_id: str
@@ -225,7 +454,8 @@ class IdentityResolver:
             if existing_id != player_id:
                 raise ManualReviewRequired(
                     f"External ID {provider!r}/{external_player_id!r} is already "
-                    f"mapped to ARC player {existing_id!r}, not {player_id!r}."
+                    f"mapped to ARC player {existing_id!r}, not {player_id!r}.",
+                    reason_code="external_id_conflict",
                 )
             return
         with self._db:
@@ -268,60 +498,92 @@ class IdentityResolver:
                 },
             )
 
+    def _store_entity_external_id(
+        self,
+        table: str,
+        entity_column: str,
+        external_column: str,
+        entity_id: int,
+        provider: str,
+        external_id: str,
+        entity_label: str,
+    ) -> None:
+        """Store an entity mapping while detecting both uniqueness conflicts."""
+        allowed_mappings = {
+            ("team_external_ids", "team_id", "external_team_id"),
+            ("season_external_ids", "season_id", "external_season_id"),
+            ("league_external_ids", "league_id", "external_league_id"),
+        }
+        if (table, entity_column, external_column) not in allowed_mappings:
+            raise ValueError("Unsupported external ID mapping table.")
+
+        provider = str(provider).strip()
+        external_id = str(external_id).strip()
+        if not provider or not external_id:
+            raise ValueError("Provider and external ID must not be empty.")
+
+        with self._db:
+            existing_external = self._db.execute(
+                f"SELECT {entity_column} FROM {table} "
+                f"WHERE provider = ? AND {external_column} = ?",
+                (provider, external_id),
+            ).fetchone()
+            if existing_external is not None:
+                if int(existing_external[0]) != int(entity_id):
+                    raise ManualReviewRequired(
+                        f"External {entity_label} ID {provider!r}/{external_id!r} "
+                        f"is already mapped to another ARC {entity_label}.",
+                        reason_code="external_id_conflict",
+                    )
+                return
+
+            existing_entity = self._db.execute(
+                f"SELECT {external_column} FROM {table} "
+                f"WHERE {entity_column} = ? AND provider = ?",
+                (entity_id, provider),
+            ).fetchone()
+            if existing_entity is not None:
+                if str(existing_entity[0]) != external_id:
+                    raise ManualReviewRequired(
+                        f"ARC {entity_label} {entity_id} already has a different "
+                        f"{provider!r} external ID.",
+                        reason_code="external_id_conflict",
+                    )
+                return
+
+            self._db.execute(
+                f"INSERT INTO {table} "
+                f"({entity_column}, provider, {external_column}) "
+                "VALUES (?, ?, ?)",
+                (entity_id, provider, external_id),
+            )
+
     def store_team_external_id(
         self, arc_team_id: int, provider: str, external_team_id: str
     ) -> None:
-        """Map an ARC team_id to a provider-native external team ID.
-
-        Idempotent. Once stored, the resolver uses this mapping to fetch provider
-        rosters when resolving player occurrences for this team.
-        """
-        with self._db:
-            self._db.execute(
-                """
-                INSERT OR IGNORE INTO team_external_ids
-                    (team_id, provider, external_team_id)
-                VALUES (?, ?, ?)
-                """,
-                (arc_team_id, provider, external_team_id),
-            )
+        """Store a provider-native team ID, rejecting conflicting mappings."""
+        self._store_entity_external_id(
+            "team_external_ids", "team_id", "external_team_id",
+            arc_team_id, provider, external_team_id, "team",
+        )
 
     def store_season_external_id(
         self, arc_season_id: int, provider: str, external_season_id: str
     ) -> None:
-        """Map an ARC season_id to a provider-native external season ID.
-
-        Provider season IDs are stored as TEXT strings even when the upstream
-        provider represents them as integers (spec §8).
-        """
-        with self._db:
-            self._db.execute(
-                """
-                INSERT OR IGNORE INTO season_external_ids
-                    (season_id, provider, external_season_id)
-                VALUES (?, ?, ?)
-                """,
-                (arc_season_id, provider, external_season_id),
-            )
+        """Store a provider-native season ID, rejecting conflicting mappings."""
+        self._store_entity_external_id(
+            "season_external_ids", "season_id", "external_season_id",
+            arc_season_id, provider, external_season_id, "season",
+        )
 
     def store_league_external_id(
         self, arc_league_id: int, provider: str, external_league_id: str
     ) -> None:
-        """Map an ARC league_id to a provider-native external league ID.
-
-        The mapping is deliberately explicit: it records that this provider
-        covers this ARC league and supplies provider-only IDs for calls such as
-        ``get_teams``.  It never guesses coverage from an ARC ID.
-        """
-        with self._db:
-            self._db.execute(
-                """
-                INSERT OR IGNORE INTO league_external_ids
-                    (league_id, provider, external_league_id)
-                VALUES (?, ?, ?)
-                """,
-                (arc_league_id, provider, str(external_league_id)),
-            )
+        """Store a provider-native league ID, rejecting conflicting mappings."""
+        self._store_entity_external_id(
+            "league_external_ids", "league_id", "external_league_id",
+            arc_league_id, provider, external_league_id, "league",
+        )
 
     # ── Candidate search ──────────────────────────────────────────────────────
 
@@ -430,10 +692,11 @@ class IdentityResolver:
         context: IdentityContext | None,
         name_score: float,
     ) -> float:
-        """Refine strong local name evidence using prior PlayerGame history.
+        """Rank name-discovered local candidates using prior PlayerGame history.
 
         Context may separate initial collisions, but never rescues conflicting
-        names: only an initial-or-better name score can receive a context boost.
+        names. The public resolver separately requires a matching jersey before
+        using a local name candidate as an automatic identity match.
         Missing history is neutral, so ordinary transfers remain valid.
         """
         if context is None or name_score < 0.80:
@@ -489,6 +752,72 @@ class IdentityResolver:
                 score += 0.03
 
         return max(0.0, min(1.0, score))
+
+    def _has_local_jersey_match(
+        self, player_id: int | str | None, context: IdentityContext
+    ) -> bool:
+        """Whether ARC history confirms this jersey for this team/season.
+
+        Player names are used for candidate discovery only. A local identity is
+        reused automatically only when its stored game history independently
+        agrees with the incoming shirt number.
+        """
+        if player_id is None or not context.jersey_number:
+            return False
+        try:
+            row = self._db.execute(
+                """
+                SELECT 1
+                FROM player_games pg
+                JOIN games g ON g.game_id = pg.game_id
+                WHERE pg.player_id = :player_id
+                  AND pg.team_id = :team_id
+                  AND g.season_id = :season_id
+                  AND g.league_id = :league_id
+                  AND TRIM(CAST(pg.shirt_number AS TEXT)) = TRIM(:jersey_number)
+                LIMIT 1
+                """,
+                {
+                    "player_id": player_id,
+                    "team_id": context.team_id,
+                    "season_id": context.season_id,
+                    "league_id": context.league_id,
+                    "jersey_number": str(context.jersey_number),
+                },
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return False
+        return row is not None
+
+    def _has_local_jersey_conflict(
+        self, player_id: int | str, context: IdentityContext
+    ) -> bool:
+        """True when same-team/season history has jerseys but none matches."""
+        if not context.jersey_number:
+            return False
+        try:
+            rows = self._db.execute(
+                """
+                SELECT DISTINCT TRIM(CAST(pg.shirt_number AS TEXT)) AS jersey
+                FROM player_games pg
+                JOIN games g ON g.game_id = pg.game_id
+                WHERE pg.player_id = :player_id
+                  AND pg.team_id = :team_id
+                  AND g.season_id = :season_id
+                  AND g.league_id = :league_id
+                  AND pg.shirt_number IS NOT NULL
+                """,
+                {
+                    "player_id": player_id,
+                    "team_id": context.team_id,
+                    "season_id": context.season_id,
+                    "league_id": context.league_id,
+                },
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return False
+        jerseys = {str(row["jersey"]) for row in rows if row["jersey"]}
+        return bool(jerseys) and str(context.jersey_number).strip() not in jerseys
 
     def _score_existing_player(
         self, player_id: str, raw_name: str, context: IdentityContext | None = None
@@ -571,10 +900,11 @@ class IdentityResolver:
     def _evaluate_candidates(
         self, candidates: list[dict], context: IdentityContext
     ) -> ResolverResult | None:
-        """Return a MATCH result if the best candidate meets the threshold.
+        """Return the strongest provisional local candidate from name search.
 
-        Returns None when no candidate qualifies; the caller decides between
-        ManualReviewRequired and player creation.
+        The public resolver must still confirm jersey/ID evidence before using
+        this result as a persistent identity match. Returns None when no local
+        candidate qualifies; the caller decides between review and creation.
 
         Rules:
         - Score < _MATCH: never auto-match.
@@ -602,9 +932,8 @@ class IdentityResolver:
         if len(candidates) > 1 and separation < _MIN_SEP:
             return None
 
-        if best_score >= _STRONG_MATCH:
-            self._maybe_add_alias(best["player_id"], context.raw_name, context.provider)
-
+        # Alias learning happens in resolve() only after independent evidence
+        # confirmed this candidate; a provisional name match must not write.
         return ResolverResult(
             status=ResolverStatus.MATCH,
             player_id=best["player_id"],
@@ -636,6 +965,11 @@ class IdentityResolver:
         providers = {provider.provider_name: provider for provider in self._providers}
         deferred: list[tuple[PlayerCandidate, float, int | str | None]] = []
         basket_candidates: list[tuple[PlayerCandidate, float, int | str | None]] = []
+        # The league's first provider (when it has fallbacks) is its primary
+        # local roster source: Basket.ee for EstLatBL, the league API for BNXT.
+        # Later providers only fill gaps and must not contradict it.
+        primary = provider_order[0] if len(provider_order) > 1 else None
+        primary_label = _PROVIDER_LABELS.get(primary or "", primary or "")
 
         for provider_name in provider_order:
             provider = providers.get(provider_name)
@@ -646,21 +980,42 @@ class IdentityResolver:
             if not scored:
                 continue
 
-            if provider_name == "basket":
+            if provider_name == primary:
                 self._review_conflicting_provider_jersey(context, scored)
                 basket_candidates = scored
                 if self._has_confident_provider_candidate(context, scored):
                     return self._resolve_provider_candidates(context, scored)
+
+                # Do not let a second provider's name search silently choose
+                # between multiple plausible Basket roster entries. If Basket
+                # has returned a genuine tie, preserve it for manual review.
+                if len(scored) > 1:
+                    best_score = scored[0][1]
+                    second_score = scored[1][1]
+                    if (
+                        best_score >= _MATCH
+                        and second_score >= _MATCH
+                        and best_score - second_score < _MIN_SEP
+                    ):
+                        raise ManualReviewRequired(
+                            f"Ambiguous provider roster: multiple {primary_label} candidates "
+                            "remain plausible and no ID/jersey evidence selects one.",
+                            details={
+                                "candidate_information": self._provider_candidate_details(scored)
+                            },
+                            reason_code="provider_ambiguous",
+                        )
                 continue
 
             if basket_candidates and self._providers_disagree(basket_candidates, scored):
                 raise ManualReviewRequired(
-                    "Basket.ee and API-Sports rosters provide conflicting player evidence.",
+                    f"{primary_label} and {_PROVIDER_LABELS.get(provider_name, provider_name)} rosters provide conflicting player evidence.",
                     details={
                         "candidate_information": self._provider_candidate_details(
                             basket_candidates + scored
                         )
                     },
+                    reason_code="provider_conflict",
                 )
             if basket_candidates:
                 # API-Sports is a fallback: use it only after Basket has no
@@ -684,10 +1039,15 @@ class IdentityResolver:
         grouped: dict[tuple[object, ...], tuple[PlayerCandidate, float, int | str | None]] = {}
         for _, roster in rosters:
             for candidate in roster:
+                # The roster has already been fetched using provider-native
+                # team/season IDs. Do not compare those IDs with ARC's internal
+                # integer IDs inside the candidate scorer.
                 score = _score_candidate_with_context(context, candidate)
                 if score < _REVIEW_FLOOR:
                     continue
                 arc_id = self._find_by_external_id(candidate.provider, candidate.external_player_id)
+                if arc_id is not None:
+                    score = min(1.0, score + 0.20)
                 key = ("arc", arc_id) if arc_id is not None else (
                     "external", candidate.provider, candidate.external_player_id
                 )
@@ -709,11 +1069,17 @@ class IdentityResolver:
             if arc_id is None:
                 continue
             name_score = self._score_existing_player(arc_id, context.raw_name, context)
-            if name_score >= _MATCH:
+            if (
+                name_score >= _MATCH
+                and self._provider_candidate_is_confident(
+                    context, candidate, score, known_id=True, mapped_arc_id=arc_id
+                )
+            ):
                 confirmed_ids[arc_id] = (candidate, score)
         if len(confirmed_ids) > 1:
             raise ManualReviewRequired(
-                f"Multiple confirmed provider IDs have strong name evidence for {context.raw_name!r}."
+                f"Multiple confirmed provider IDs have strong name evidence for {context.raw_name!r}.",
+                reason_code="provider_conflict",
             )
         if confirmed_ids:
             arc_id, (candidate, _) = next(iter(confirmed_ids.items()))
@@ -727,12 +1093,17 @@ class IdentityResolver:
             )
 
         confident = [
-            item for item in scored if self._provider_candidate_is_confident(context, item[0], item[1])
+            item for item in scored
+            if self._provider_candidate_is_confident(
+                context, item[0], item[1],
+                known_id=item[2] is not None, mapped_arc_id=item[2],
+            )
         ]
         if len(confident) > 1:
             raise ManualReviewRequired(
                 f"Multiple provider roster candidates have strong evidence for {context.raw_name!r}.",
                 details={"candidate_information": self._provider_candidate_details(confident)},
+                reason_code="provider_ambiguous",
             )
 
         if confident:
@@ -742,7 +1113,8 @@ class IdentityResolver:
                     raise ManualReviewRequired(
                         f"Provider ID {best_candidate.provider!r}/"
                         f"{best_candidate.external_player_id!r} maps to {arc_id!r}, "
-                        f"but its ARC name evidence conflicts with {context.raw_name!r}."
+                        f"but its ARC name evidence conflicts with {context.raw_name!r}.",
+                        reason_code="external_id_conflict",
                     )
                 self._maybe_add_alias(arc_id, context.raw_name, context.provider)
                 self.update_player_metadata(arc_id, best_candidate)
@@ -757,11 +1129,22 @@ class IdentityResolver:
         best_score = scored[0][1]
         second_score = scored[1][1] if len(scored) > 1 else 0.0
         separation = best_score - second_score
+        if len(scored) > 1:
+            reason = (
+                f"Ambiguous provider roster for {context.raw_name!r}: multiple candidates "
+                f"remain plausible (score {best_score:.2f}, separation {separation:.2f}); "
+                "independent ID/jersey evidence does not select one. Manual review required."
+            )
+        else:
+            reason = (
+                f"Ambiguous provider roster for {context.raw_name!r}: a candidate was found "
+                "by name, but no independent ID or jersey evidence confirms it. "
+                "Manual review required."
+            )
         raise ManualReviewRequired(
-            f"Ambiguous provider roster match for {context.raw_name!r} after "
-            f"trying all configured providers (score {best_score:.2f}, "
-            f"separation {separation:.2f}). Manual review required.",
+            reason,
             details={"candidate_information": self._provider_candidate_details(scored)},
+            reason_code="provider_ambiguous" if len(scored) > 1 else "provider_unconfirmed",
         )
 
     def _has_confident_provider_candidate(
@@ -770,26 +1153,87 @@ class IdentityResolver:
         scored: Sequence[tuple[PlayerCandidate, float, int | str | None]],
     ) -> bool:
         confident = [
-            item for item in scored if self._provider_candidate_is_confident(context, item[0], item[1])
+            item for item in scored
+            if self._provider_candidate_is_confident(
+                context, item[0], item[1],
+                known_id=item[2] is not None, mapped_arc_id=item[2],
+            )
         ]
         return bool(confident)
 
     def _provider_candidate_is_confident(
-        self, context: IdentityContext, candidate: PlayerCandidate, score: float
+        self,
+        context: IdentityContext,
+        candidate: PlayerCandidate,
+        score: float,
+        *,
+        known_id: bool = False,
+        mapped_arc_id: int | str | None = None,
     ) -> bool:
-        full_name_score = max(
-            (_score_candidate_name(name, candidate) for name in _full_source_names(context)),
-            default=_score_candidate_name(context.raw_name, candidate),
+        """Require independent ID or jersey evidence after name discovery.
+
+        Provider jersey data can be stale or inconsistent across seasons. When
+        the provider jersey conflicts, a unique same-team/league/season ARC
+        player whose historical LiveStats jersey matches the incoming jersey
+        is stronger evidence than that provider roster field.
+        """
+        full_names = _full_source_names(context)
+        full_name_scores = [
+            _score_candidate_name(name, candidate) for name in full_names
+        ]
+        # All supplied full-name representations must agree; one matching
+        # hint must not mask a contradictory first_name/last_name pair.
+        name_score = (
+            min(full_name_scores)
+            if full_name_scores
+            else _score_candidate_name(context.raw_name, candidate)
         )
-        has_matching_jersey = bool(
-            context.jersey_number
-            and candidate.jersey_number
-            and context.jersey_number.strip() == candidate.jersey_number.strip()
+        # API-Sports sometimes reverses the surname and given-name initial in
+        # its display/structured fields (e.g. "Aniste J."). Accept that layout
+        # only when the full LiveStats name, surname and initial agree. The
+        # normal independent ID/jersey/history checks below still apply.
+        reversed_name_layout = _is_api_sports_reversed_surname_initial_match(
+            context, candidate
         )
-        return score >= _MATCH and (
-            full_name_score >= _STRONG_MATCH
-            or (has_matching_jersey and full_name_score >= _REVIEW_FLOOR)
-        )
+        if reversed_name_layout:
+            name_score = max(name_score, 0.80)
+
+        if score < _MATCH or name_score < 0.72:
+            # Abbreviated LiveStats names can score below the provider threshold.
+            # Permit the lower score only when a unique ARC identity strongly
+            # matches the provider's full name and its same-scope game history
+            # independently confirms the incoming jersey.
+            local_id = self._local_jersey_confirmed_provider_identity(
+                context, candidate
+            )
+            if (
+                score < _REVIEW_FLOOR
+                or local_id is None
+                or (mapped_arc_id is not None and mapped_arc_id != local_id)
+            ):
+                return False
+
+        if context.jersey_number:
+            if candidate.jersey_number:
+                if str(context.jersey_number).strip() == str(candidate.jersey_number).strip():
+                    return True
+                local_id = self._local_jersey_confirmed_provider_identity(
+                    context, candidate
+                )
+                if local_id is None:
+                    return False
+                return mapped_arc_id is None or mapped_arc_id == local_id
+            # A mapped provider ID or matching ARC game history can bridge a
+            # missing provider jersey. A name-only candidate cannot.
+            if known_id:
+                return True
+            return any(
+                self._has_local_jersey_match(item["player_id"], context)
+                for item in self._search_candidates(context.raw_name, context)
+            )
+
+        # Without a jersey, only a previously mapped provider ID is enough.
+        return known_id
 
     def _providers_disagree(
         self,
@@ -807,6 +1251,34 @@ class IdentityResolver:
             for api_candidate in api_candidates
         )
 
+    def _local_jersey_confirmed_provider_identity(
+        self, context: IdentityContext, candidate: PlayerCandidate
+    ) -> int | str | None:
+        """Return one ARC identity confirmed by name + same-scope jersey history."""
+        if not context.jersey_number:
+            return None
+
+        # The abbreviated LiveStats name is used to find plausible ARC
+        # identities, but the provider's full name is the comparison anchor.
+        # This avoids rejecting "R. Vanags" when the local identity is
+        # "Ricards Daniels Vanags" and the provider returns "Ricards Vanags".
+        search_name = candidate.canonical_name or context.raw_name
+        matches: set[int | str] = set()
+        for local in self._search_candidates(search_name, context):
+            player_id = local["player_id"]
+            if not self._has_local_jersey_match(player_id, context):
+                continue
+            local_provider_score = _score_candidate_name(
+                local.get("canonical_name") or "", candidate
+            )
+            if local_provider_score < _STRONG_MATCH:
+                continue
+            if local.get("_name_score", 0.0) < _MATCH:
+                continue
+            matches.add(player_id)
+
+        return next(iter(matches)) if len(matches) == 1 else None
+
     def _review_conflicting_provider_jersey(
         self,
         context: IdentityContext,
@@ -815,33 +1287,103 @@ class IdentityResolver:
         if not context.jersey_number:
             return
         named = [
-            (candidate, _score_candidate_name(name, candidate))
-            for candidate, _, _ in scored
+            (candidate, _score_candidate_name(name, candidate), arc_id)
+            for candidate, _, arc_id in scored
             for name in (_full_source_names(context) or (context.raw_name,))
         ]
-        for named_candidate, name_score in named:
-            if name_score < _STRONG_MATCH or not named_candidate.jersey_number:
+        matching_jersey_candidates = [
+            (candidate, name_score, arc_id)
+            for candidate, name_score, arc_id in named
+            if candidate.jersey_number
+            and str(candidate.jersey_number).strip() == context.jersey_number.strip()
+            and name_score >= _STRONG_MATCH
+        ]
+
+        for named_candidate, name_score, mapped_arc_id in named:
+            if not named_candidate.jersey_number:
                 continue
             if str(named_candidate.jersey_number).strip() == context.jersey_number.strip():
                 continue
+
+            local_id = self._local_jersey_confirmed_provider_identity(
+                context, named_candidate
+            )
+            if local_id is not None:
+                if mapped_arc_id is None or mapped_arc_id == local_id:
+                    continue
+                raise ManualReviewRequired(
+                    f"Provider ID {named_candidate.external_player_id!r} maps to ARC "
+                    f"player {mapped_arc_id!r}, but same-team/season LiveStats history "
+                    f"confirms a different ARC player {local_id!r} for {context.raw_name!r}.",
+                    details={
+                        "candidate_information": self._provider_candidate_details(
+                            [(named_candidate, name_score, mapped_arc_id)]
+                        )
+                    },
+                    reason_code="provider_local_conflict",
+                )
+
+            # Initial-only name evidence is not strong enough to turn a roster
+            # jersey mismatch into a hard conflict. Let the unique jersey match
+            # among provider candidates resolve such cases below.
+            if name_score < _STRONG_MATCH:
+                continue
+
+            # A provider ID already mapped to an ARC identity is a hard identity
+            # signal. If that known identity conflicts with the incoming jersey,
+            # do not silently switch to another same-name roster candidate.
+            # Send the contradiction to review.
+            if mapped_arc_id is not None and name_score >= _STRONG_MATCH:
+                raise ManualReviewRequired(
+                    f"Known {named_candidate.provider} player ID "
+                    f"{named_candidate.external_player_id!r} maps to ARC player "
+                    f"{mapped_arc_id!r}, but its jersey number "
+                    f"{named_candidate.jersey_number!r} conflicts with LiveStats "
+                    f"jersey {context.jersey_number!r} for {context.raw_name!r}.",
+                    details={
+                        "candidate_information": self._provider_candidate_details(
+                            [(named_candidate, name_score, mapped_arc_id)]
+                        ),
+                        "mapped_arc_player_id": mapped_arc_id,
+                        "other_jersey_match": any(
+                            candidate.external_player_id != named_candidate.external_player_id
+                            for candidate, _, _ in matching_jersey_candidates
+                        ),
+                    },
+                    reason_code="provider_known_id_conflict",
+                )
+
+            # A name search can legitimately return multiple people with the
+            # same full name. In that case the exact roster jersey is the
+            # discriminator; a different candidate's jersey must not force
+            # review when another equally strong name candidate matches it.
+            if any(
+                candidate.external_player_id != named_candidate.external_player_id
+                for candidate, _, _ in matching_jersey_candidates
+            ):
+                continue
+
             jersey_candidates = [
-                candidate
-                for candidate, candidate_name_score in named
+                (candidate, candidate_name_score, candidate_arc_id)
+                for candidate, candidate_name_score, candidate_arc_id in named
                 if candidate.external_player_id != named_candidate.external_player_id
                 and candidate.jersey_number
                 and str(candidate.jersey_number).strip() == context.jersey_number.strip()
                 and candidate_name_score >= _REVIEW_FLOOR
             ]
             raise ManualReviewRequired(
-                f"{named_candidate.provider} full-name evidence conflicts with the LiveStats jersey number for {context.raw_name!r}.",
+                f"{named_candidate.provider} identifies {named_candidate.canonical_name!r}, "
+                f"but its jersey number {named_candidate.jersey_number!r} conflicts "
+                f"with LiveStats jersey {context.jersey_number!r} for {context.raw_name!r}.",
                 details={
                     "candidate_information": self._provider_candidate_details(
                         [
-                            (named_candidate, name_score, None),
-                            *[(candidate, _REVIEW_FLOOR, None) for candidate in jersey_candidates],
+                            (named_candidate, name_score, mapped_arc_id),
+                            *jersey_candidates,
                         ]
                     )
                 },
+                reason_code="provider_jersey_conflict",
             )
 
     def _provider_candidate_details(
@@ -1004,20 +1546,41 @@ class IdentityResolver:
         arc_candidates = self._search_candidates(search_name, context)
 
         player_id: int | None = None
-        strong_local = [item for item in arc_candidates if item["_score"] >= _MATCH]
+        provider_jersey_confirmed = bool(
+            context.jersey_number
+            and candidate.jersey_number
+            and str(context.jersey_number).strip() == str(candidate.jersey_number).strip()
+        )
+        strong_local = [
+            item for item in arc_candidates
+            if item["_score"] >= _MATCH
+            and (
+                provider_jersey_confirmed
+                or self._has_local_jersey_match(item["player_id"], context)
+            )
+        ]
         if len(strong_local) > 1:
             raise ManualReviewRequired(
-                f"Provider confirms {candidate.canonical_name!r}, but multiple ARC identities have strong name evidence.",
+                f"Provider confirms {candidate.canonical_name!r}, but multiple ARC identities have strong name evidence and cannot be separated safely.",
                 details={"candidate_players": _local_candidate_details(strong_local)},
+                reason_code="local_ambiguous",
             )
         if strong_local:
             player_id = strong_local[0]["player_id"]
         else:
+            provider_full_name = candidate.canonical_name or ""
             supported_local = [
                 item
                 for item in arc_candidates
                 if item["_score"] >= _REVIEW_FLOOR
-                and self._has_reliable_local_conflict(item, context)
+                # "Tervell Beck" vs ARC "Wesley Van Beck": an explicitly
+                # different given name is another person, not a near-duplicate.
+                and not (
+                    provider_full_name
+                    and _score_name(provider_full_name, item) <= _REVIEW_FLOOR
+                    and not self._has_local_jersey_match(item["player_id"], context)
+                )
+                and not self._is_different_person_by_full_name(item, context)
             ]
             if supported_local:
                 top = supported_local[0]
@@ -1027,6 +1590,7 @@ class IdentityResolver:
                     f"identity {top['canonical_name']!r} (score {top['_score']:.2f}). "
                     "Manual review required to prevent duplicate creation.",
                     details={"candidate_players": _local_candidate_details(supported_local)},
+                    reason_code="provider_local_unlinked",
                 )
 
         if player_id:
@@ -1111,24 +1675,28 @@ class IdentityResolver:
             )
             if source_name and _same_normalized_name_tokens(source_name, candidate_name or ""):
                 first_name = context.first_name.strip()
-                last_name = context.last_name.strip()
-                canonical = f"{first_name} {last_name}"
+                last_name = _strip_trailing_name_suffix(context.last_name)
+                canonical = f"{first_name} {context.last_name.strip()}"
             else:
                 first_name = candidate_first
-                last_name = candidate_last
-                canonical = f"{first_name} {last_name}" if "," in (candidate_name or "") else candidate_name.strip()
+                last_name = _strip_trailing_name_suffix(candidate_last)
+                if "," in (candidate_name or ""):
+                    suffix = _name_suffix_from_display(candidate_name)
+                    canonical = f"{first_name} {candidate_last}" + (f" {suffix}" if suffix else "")
+                else:
+                    canonical = candidate_name.strip()
         elif source_is_full:
             first_name = context.first_name.strip()
-            last_name = context.last_name.strip()
-            canonical = f"{first_name} {last_name}"
+            last_name = _strip_trailing_name_suffix(context.last_name)
+            canonical = f"{first_name} {context.last_name.strip()}"
         elif candidate_is_full:
             canonical = candidate_name.strip()
             first_name = candidate.first_name or candidate_first
-            last_name = candidate.last_name or candidate_last
+            last_name = _strip_trailing_name_suffix(candidate.last_name or candidate_last)
         else:
             canonical = _preferred_canonical_name(context, candidate_name)
             first_name = candidate_first if candidate_is_full else None
-            last_name = candidate_last if candidate_is_full else None
+            last_name = _strip_trailing_name_suffix(candidate_last) if candidate_is_full else None
         now = _utcnow()
         with self._db:
             self._db.execute(
@@ -1155,7 +1723,8 @@ class IdentityResolver:
         player_id = self._next_player_id()
         canonical_name = _preferred_canonical_name(context)
         if context.first_name and context.last_name:
-            first_name, last_name = context.first_name, context.last_name
+            first_name = context.first_name
+            last_name = _strip_trailing_name_suffix(context.last_name)
         elif "," in canonical_name:
             first_name, last_name = _split_display_name(canonical_name)
         else:
@@ -1190,11 +1759,25 @@ class IdentityResolver:
     def _store_context_external_id(
         self, player_id: int | None, context: IdentityContext
     ) -> None:
-        """Persist a confirmed source identifier after a successful resolution."""
+        """Persist confirmed source identifiers after a successful resolution."""
         if player_id and context.external_player_id:
             self.store_external_id(
                 player_id, context.provider, context.external_player_id
             )
+        if player_id and context.photo_key:
+            existing = self._find_by_external_id(_PHOTO_PROVIDER, context.photo_key)
+            if existing is None:
+                with self._db:
+                    self._db.execute(
+                        "INSERT INTO player_external_ids (player_id, provider, external_player_id) VALUES (?, ?, ?)",
+                        (player_id, _PHOTO_PROVIDER, context.photo_key),
+                    )
+            elif existing != player_id:
+                # Shared or placeholder image: keep the first owner, never merge.
+                _LOGGER.info(
+                    "Photo key %s already linked to ARC player %s; not linking %s",
+                    context.photo_key, existing, player_id,
+                )
 
     def _maybe_add_alias(
         self, player_id: int, raw_name: str, source: str
@@ -1247,7 +1830,11 @@ def _has_malformed_structured_name(player: dict) -> bool:
     canonical_first, canonical_last = _split_display_name(canonical)
     if not canonical_first or not canonical_last:
         return False
-    structured = (normalize_alias(first), normalize_alias(last))
+    structured_last_tokens = _normalize_token_list(last)
+    if structured_last_tokens and structured_last_tokens[-1] in _NAME_SUFFIXES:
+        structured_last_tokens = structured_last_tokens[:-1]
+    structured_last = "".join(structured_last_tokens)
+    structured = (normalize_alias(first), structured_last)
     canonical_parts = (normalize_alias(canonical_first), normalize_alias(canonical_last))
     return structured not in (canonical_parts, tuple(reversed(canonical_parts)))
 
@@ -1295,9 +1882,11 @@ def _candidate_lookup_terms(raw_name: str) -> tuple[str, ...]:
         if isinstance(last, str) and len(last) >= 2:
             terms.add(last)
     for token in re.findall(r"[^\s,./-]+", raw_name):
+        normalized = normalize_alias(token)
+        if normalized in _NAME_SUFFIXES:
+            continue
         if len(token) >= 2:
             terms.add(token)
-            normalized = normalize_alias(token)
             if len(normalized) >= 2:
                 terms.add(normalized)
     return tuple(sorted(terms))
@@ -1321,56 +1910,112 @@ def _parse_name_parts(name: str) -> tuple[str | None, str | None]:
 
 
 def _name_profiles(name: str) -> list[dict[str, list[str] | str | bool | None]]:
-    """Build plausible normalized name profiles from one display string.
+    """Build plausible normalized name profiles, keeping suffixes separate.
 
-    Returns dictionaries with:
-    - ``last``: normalized surname token
-    - ``given_tokens``: normalized given-name tokens (can include initials)
-    - ``reversed_order``: whether this profile assumes a Last First display
-
-    Non-comma names additionally produce a reversed profile to handle feeds
-    that emit ``Last First`` (including forms with a middle name) without a
-    comma.  Profiles are possibilities for matching, not assertions about a
-    canonical display order.
+    Handles ``First Last``, ``Last First``, ``Last, First`` and common suffixes
+    (Jr., Sr., II, III, IV, V). A suffix is identity context, never a surname.
     """
     raw = name.strip()
     if not raw:
         return []
 
+    suffix: str | None = None
+
     if "," in raw:
-        left, right = [p.strip() for p in raw.split(",", 1)]
-        last = normalize_alias(left) or None
-        given_tokens = _normalize_token_list(right)
+        left, right = [part.strip() for part in raw.split(",", 1)]
+        left_tokens = _normalize_token_list(left)
+        right_tokens = _normalize_token_list(right)
+
+        left_suffix = left_tokens[-1] if left_tokens and left_tokens[-1] in _NAME_SUFFIXES else None
+        right_suffix = right_tokens[-1] if right_tokens and right_tokens[-1] in _NAME_SUFFIXES else None
+        if left_suffix and right_suffix and left_suffix != right_suffix:
+            return []
+        suffix = left_suffix or right_suffix
+        if left_suffix:
+            left_tokens = left_tokens[:-1]
+        if right_suffix:
+            right_tokens = right_tokens[:-1]
+
+        if not left_tokens:
+            return []
+
+        last = "".join(left_tokens) or None
         profiles: list[dict[str, list[str] | str | bool | None]] = [
-            {"last": last, "given_tokens": given_tokens, "reversed_order": False}
+            {
+                "last": last,
+                "given_tokens": right_tokens,
+                "reversed_order": False,
+                "suffix": suffix,
+            }
         ]
         profiles.extend(
-            {"last": component, "given_tokens": given_tokens, "reversed_order": False}
-            for component in _normalize_token_list(left)
+            {
+                "last": component,
+                "given_tokens": right_tokens,
+                "reversed_order": False,
+                "suffix": suffix,
+            }
+            for component in left_tokens
             if component and component != last
         )
         return profiles
 
-    tokens = raw.split()
-    if len(tokens) == 1:
-        return [{"last": normalize_alias(tokens[0]) or None, "given_tokens": [], "reversed_order": False}]
+    tokens = _normalize_token_list(raw)
+    if tokens and tokens[-1] in _NAME_SUFFIXES:
+        suffix = tokens.pop()
 
-    given_tokens = _normalize_token_list(" ".join(tokens[:-1]))
-    last = normalize_alias(tokens[-1]) or None
-    profiles: list[dict[str, list[str] | str | bool | None]] = [
-        {"last": last, "given_tokens": given_tokens, "reversed_order": False}
+    if len(tokens) == 1:
+        return [
+            {
+                "last": tokens[0] or None,
+                "given_tokens": [],
+                "reversed_order": False,
+                "suffix": suffix,
+            }
+        ]
+    if len(tokens) < 2:
+        return []
+
+    given_tokens = tokens[:-1]
+    last = tokens[-1]
+    profiles = [
+        {
+            "last": last or None,
+            "given_tokens": given_tokens,
+            "reversed_order": False,
+            "suffix": suffix,
+        }
     ]
     profiles.extend(
-        {"last": component, "given_tokens": given_tokens, "reversed_order": False}
-        for component in _normalize_token_list(tokens[-1])
+        {
+            "last": component,
+            "given_tokens": given_tokens,
+            "reversed_order": False,
+            "suffix": suffix,
+        }
+        for component in _normalize_token_list(raw.split()[-2] if suffix and len(raw.split()) >= 2 else raw.split()[-1])
         if component and component != last
     )
-
-    if len(tokens) >= 2:
-        rev_given_tokens = _normalize_token_list(" ".join(tokens[1:]))
-        rev_last = normalize_alias(tokens[0]) or None
-        profiles.append({"last": rev_last, "given_tokens": rev_given_tokens, "reversed_order": True})
-
+    # Compound surnames ("Jens Te Velde", "Bas van der Berg") are also written
+    # joined ("Tevelde"); the given name must still match on its own.
+    for size in (2, 3):
+        if len(tokens) > size:
+            profiles.append(
+                {
+                    "last": "".join(tokens[-size:]),
+                    "given_tokens": tokens[:-size],
+                    "reversed_order": False,
+                    "suffix": suffix,
+                }
+            )
+    profiles.append(
+        {
+            "last": tokens[0] or None,
+            "given_tokens": tokens[1:],
+            "reversed_order": True,
+            "suffix": suffix,
+        }
+    )
     return profiles
 
 
@@ -1388,6 +2033,42 @@ def _same_normalized_name_tokens(first: str, second: str) -> bool:
     first_tokens = _normalize_token_list(first)
     second_tokens = _normalize_token_list(second)
     return bool(first_tokens and sorted(first_tokens) == sorted(second_tokens))
+
+
+# Common English given-name forms of one person (LiveStats feeds alternate
+# between "Billy Garrett" and "William Garrett"). Equivalent forms score like
+# a matching initial (0.80): team/season/jersey evidence must still confirm.
+_NICKNAME_GROUPS = (
+    {"william", "will", "bill", "billy", "willie", "liam"},
+    {"joshua", "josh"}, {"michael", "mike", "mikey"}, {"matthew", "matt"},
+    {"roderick", "rod", "roddy"}, {"wesley", "wes"}, {"christopher", "chris"},
+    {"nicholas", "nick", "nicolas"}, {"anthony", "tony"}, {"alexander", "alex"},
+    {"daniel", "dan", "danny"}, {"david", "dave"}, {"james", "jim", "jimmy", "jamie"},
+    {"joseph", "joe", "joey"}, {"thomas", "tom", "tommy"}, {"samuel", "sam", "sammy"},
+    {"benjamin", "ben"}, {"timothy", "tim"}, {"zachary", "zach", "zack"},
+    {"jacob", "jake"}, {"robert", "rob", "bob", "bobby", "robbie"},
+    {"richard", "rick", "ricky", "rich"}, {"steven", "stephen", "steve"},
+    {"edward", "ed", "eddie"}, {"gregory", "greg"}, {"jeffrey", "jeff"},
+    {"kenneth", "ken", "kenny"}, {"lawrence", "larry"}, {"patrick", "pat"},
+    {"ronald", "ron", "ronnie"}, {"raymond", "ray"}, {"jonathan", "jon"},
+    {"nathan", "nathaniel", "nate"}, {"andrew", "andy", "drew"}, {"andrzej", "andy"},
+    {"evangelos", "vangelis", "vangelos"}, {"cameron", "cam"}, {"maximilian", "max"},
+    {"frederick", "fred", "freddie"}, {"donald", "don"}, {"douglas", "doug"},
+)
+
+
+def _given_name_forms(token: str) -> set[str]:
+    """The token, its Đ transliterations (Djoko/Doko) and nickname group."""
+    forms = {token, token.replace("dj", "d")}
+    for group in _NICKNAME_GROUPS:
+        if forms & group:
+            forms |= group
+    return forms
+
+
+def _surname_key(value: str | None) -> str | None:
+    """Surname compared without spaces or hyphens ("Te Velde" = "Tevelde")."""
+    return value.replace(" ", "").replace("-", "") if value else value
 
 
 def _score_given_tokens(inc: list[str], ex: list[str]) -> float:
@@ -1410,6 +2091,22 @@ def _score_given_tokens(inc: list[str], ex: list[str]) -> float:
     if inc0 and ex0 and (len(inc0) == 1 or len(ex0) == 1):
         if inc0[0] == ex0[0]:
             return 0.80
+        # "B." (Billy) for William: the initial of a nickname form.
+        single, full = (inc0, ex0) if len(inc0) == 1 else (ex0, inc0)
+        if len(full) > 1 and single in {form[0] for form in _given_name_forms(full)}:
+            return 0.80
+    if len(inc0) > 1 and len(ex0) > 1 and _given_name_forms(inc0) & _given_name_forms(ex0):
+        return 0.80
+    # Goes by a middle name: "Render Antonio Woods" / "Antonio Woods",
+    # "Daniel Ionut Voicu" / "Ionut Voicu".
+    shorter, longer = (inc, ex) if len(inc) < len(ex) else (ex, inc)
+    if len(shorter[0]) > 1 and len(longer) > 1 and shorter[0] in longer[1:]:
+        return 0.80
+    # One added or dropped letter in a full given name: "Todrick" / "Toddrick".
+    # (A substituted letter is a different name: Mario / Marco, Jason / Jaxon.)
+    if (min(len(inc0), len(ex0)) >= 5 and abs(len(inc0) - len(ex0)) == 1 and inc0[0] == ex0[0]
+            and _within_one_edit(inc0, ex0)):
+        return 0.80
     # Prefix similarity covers practical truncations (e.g., Krist vs Kristjan)
     # while staying below auto-match thresholds.
     if len(inc0) >= 4 and ex0.startswith(inc0):
@@ -1475,7 +2172,10 @@ def _score_name(raw_name: str, player: dict) -> float:
 
     for alias in player["aliases"]:
         if raw_norm and raw_tokens == _normalize_token_list(alias):
-            return 0.95
+            # An abbreviated alias such as "K. Kilk" is an observed display
+            # form shared by many people, not identity evidence: it is worth
+            # no more than an initial + surname match.
+            return 0.80 if _alias_is_abbreviated(alias) else 0.95
 
     incoming_profiles = _name_profiles(raw_name)
     if not incoming_profiles:
@@ -1489,6 +2189,14 @@ def _score_name(raw_name: str, player: dict) -> float:
         existing_profiles.append({"last": ex_last, "given_tokens": ex_first_tokens, "reversed_order": False})
 
     canonical_profiles = _name_profiles(player.get("canonical_name") or "")
+    incoming_suffixes = {
+        profile.get("suffix") for profile in incoming_profiles if profile.get("suffix")
+    }
+    canonical_suffixes = {
+        profile.get("suffix") for profile in canonical_profiles if profile.get("suffix")
+    }
+    if incoming_suffixes and canonical_suffixes and not incoming_suffixes.intersection(canonical_suffixes):
+        return 0.0
     existing_profiles.extend(canonical_profiles)
 
     # Aliases are observed forms, not additional structured identity evidence.
@@ -1504,15 +2212,67 @@ def _score_name(raw_name: str, player: dict) -> float:
         inc_given = inc["given_tokens"]
         for ex in existing_profiles:
             ex_last_p = ex["last"]
-            if not ex_last_p or inc_last != ex_last_p:
+            if not ex_last_p or _surname_key(inc_last) != _surname_key(ex_last_p):
+                continue
+            inc_suffix = inc.get("suffix")
+            ex_suffix = ex.get("suffix")
+            if inc_suffix and ex_suffix and inc_suffix != ex_suffix:
                 continue
             score = _score_given_tokens(inc_given, ex["given_tokens"])
+            if bool(inc_suffix) != bool(ex_suffix):
+                score = min(score, 0.80)
             if (inc.get("reversed_order") or ex.get("reversed_order")) and score < 0.72:
+                continue
+            # A reversed reading ("Thomas" as surname) of a multi-word name must
+            # agree on every remaining word: "Thomas Van Der Geijn" is not
+            # "Thomas Van der Mars" just because both continue with "Van".
+            if (inc.get("reversed_order") or ex.get("reversed_order")) and not _given_lists_agree(
+                inc_given, ex["given_tokens"]
+            ):
                 continue
             if score > best:
                 best = score
 
     return best
+
+
+def _within_one_edit(a: str, b: str) -> bool:
+    """True when a and b differ by at most one insertion, deletion or substitution."""
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    i = j = edits = 0
+    while i < len(a) and j < len(b):
+        if a[i] != b[j]:
+            edits += 1
+            if edits > 1:
+                return False
+            if len(a) == len(b):
+                i += 1
+            j += 1
+            continue
+        i += 1
+        j += 1
+    return edits + (len(b) - j) <= 1
+
+
+def _given_lists_agree(inc: list[str], ex: list[str]) -> bool:
+    """Every position present on both sides is equal or an initial of the other."""
+    for a, b in zip(inc, ex):
+        if a == b:
+            continue
+        if (len(a) == 1 and b.startswith(a)) or (len(b) == 1 and a.startswith(b)):
+            continue
+        return False
+    return True
+
+
+def _alias_is_abbreviated(alias: str) -> bool:
+    tokens = [token for token in re.split(r"[\s,]+", alias.strip()) if token]
+    if len(tokens) < 2:
+        return True
+    return any(len(token.strip(".-")) <= 1 or token.endswith(".") for token in tokens)
 
 
 def _full_source_names(context: IdentityContext) -> tuple[str, ...]:
@@ -1564,6 +2324,72 @@ def _score_candidate_name(raw_name: str, candidate: PlayerCandidate) -> float:
     return _score_name(raw_name, _candidate_player_dict(candidate))
 
 
+
+def _is_api_sports_reversed_surname_initial_match(
+    context: IdentityContext,
+    candidate: PlayerCandidate,
+) -> bool:
+    """Recognize API-Sports ``Surname F.`` records against full LiveStats names.
+
+    This is intentionally strict: it requires a full LiveStats given name and
+    surname, an exact normalized surname match, and an API-Sports last-name
+    initial matching the first letter of the LiveStats given name. It does not
+    use jersey, team, or season alone to establish identity.
+    """
+    if context.provider != "fiba_livestats" or candidate.provider != "api_sports":
+        return False
+
+    if not context.first_name or not context.last_name:
+        return False
+    if _is_initial_like(context.first_name) or _is_initial_like(context.last_name):
+        return False
+
+    if not candidate.external_player_id or not candidate.first_name or not candidate.last_name:
+        return False
+    if not _is_initial_like(candidate.last_name):
+        return False
+
+    source_given_tokens = _normalize_token_list(context.first_name)
+    if not source_given_tokens or _is_initial_like(source_given_tokens[0]):
+        return False
+
+    source_surname = normalize_alias(_strip_trailing_name_suffix(context.last_name))
+    provider_surname = normalize_alias(candidate.first_name)
+    provider_given_initial = normalize_alias(candidate.last_name)
+
+    if not source_surname or provider_surname != source_surname:
+        return False
+    if not provider_given_initial or provider_given_initial != source_given_tokens[0][0]:
+        return False
+
+    # The provider's canonical display name must agree with its structured
+    # fields. If it does not, do not apply this provider-specific exception.
+    structured_name = f"{candidate.first_name} {candidate.last_name}"
+    if candidate.canonical_name and not _same_normalized_name_tokens(
+        candidate.canonical_name, structured_name
+    ):
+        return False
+
+    # A suffix present on only one side is missing identity evidence, not a
+    # safe match. Explicitly conflicting suffixes are also rejected.
+    source_full_name = f"{context.first_name} {context.last_name}"
+    source_suffixes = {
+        profile.get("suffix")
+        for profile in _name_profiles(source_full_name)
+        if profile.get("suffix")
+    }
+    candidate_suffixes = {
+        profile.get("suffix")
+        for profile in _name_profiles(candidate.canonical_name or structured_name)
+        if profile.get("suffix")
+    }
+    if bool(source_suffixes) != bool(candidate_suffixes):
+        return False
+    if source_suffixes and not source_suffixes.intersection(candidate_suffixes):
+        return False
+
+    return True
+
 def _score_candidate_with_context(
     context: IdentityContext,
     candidate: PlayerCandidate,
@@ -1578,37 +2404,47 @@ def _score_candidate_with_context(
         return score
 
     if context.jersey_number and candidate.jersey_number:
-        if context.jersey_number.strip() == candidate.jersey_number.strip():
-            score += 0.12
+        if str(context.jersey_number).strip() == str(candidate.jersey_number).strip():
+            score += 0.20
         else:
-            score -= 0.08
+            score -= 0.25
 
     if context.position and candidate.position:
         if context.position == candidate.position:
-            score += 0.04
+            score += 0.02
         else:
-            score -= 0.04
+            score -= 0.02
 
-    if context.team_id and candidate.team_id:
-        score += 0.06 if context.team_id == candidate.team_id else -0.08
-
-    if context.season_id and candidate.season_id:
-        score += 0.04 if context.season_id == candidate.season_id else -0.06
+    # candidate.team_id / season_id are provider-native identifiers, while
+    # context.team_id / season_id are ARC internal IDs. The provider roster has
+    # already been scoped by its external mappings, so these namespaces must
+    # never be compared directly here.
 
     return max(0.0, min(1.0, score))
 
 
 def _split_display_name(raw_name: str) -> tuple[str | None, str | None]:
-    """Return (first_name, last_name) as unmodified display strings for DB storage."""
+    """Return given name and surname, excluding a trailing generational suffix."""
     raw_name = raw_name.strip()
     if not raw_name:
         return None, None
     if "," in raw_name:
-        parts = [p.strip() for p in raw_name.split(",", 1)]
-        return parts[1] or None, parts[0] or None
+        left, right = [part.strip() for part in raw_name.split(",", 1)]
+        left_tokens = left.split()
+        right_tokens = right.split()
+        if left_tokens and normalize_alias(left_tokens[-1]) in _NAME_SUFFIXES:
+            left_tokens = left_tokens[:-1]
+        if right_tokens and normalize_alias(right_tokens[-1]) in _NAME_SUFFIXES:
+            right_tokens = right_tokens[:-1]
+        return " ".join(right_tokens) or None, " ".join(left_tokens) or None
+
     tokens = raw_name.split()
+    if tokens and normalize_alias(tokens[-1]) in _NAME_SUFFIXES:
+        tokens = tokens[:-1]
     if len(tokens) == 1:
         return None, tokens[0]
+    if len(tokens) < 1:
+        return None, None
     return " ".join(tokens[:-1]), tokens[-1]
 
 
@@ -1653,6 +2489,28 @@ def _is_initial_like(value: str | None) -> bool:
         return True
     return bool(re.fullmatch(r"[A-Za-zÄÖÜÕŠŽäöüõšž]\.?,?", stripped))
 
+
+
+def _strip_trailing_name_suffix(value: str | None) -> str | None:
+    """Remove a generational suffix from a structured surname field."""
+    if value is None:
+        return None
+    tokens = value.strip().split()
+    if tokens and normalize_alias(tokens[-1]) in _NAME_SUFFIXES:
+        tokens = tokens[:-1]
+    return " ".join(tokens) or None
+
+
+def _name_suffix_from_display(value: str | None) -> str | None:
+    """Return a recognized generational suffix from either side of a comma name."""
+    if not value:
+        return None
+    left, right = (value.split(",", 1) + [""])[:2] if "," in value else (value, "")
+    for part in (left, right):
+        tokens = part.strip().split()
+        if tokens and normalize_alias(tokens[-1]) in _NAME_SUFFIXES:
+            return tokens[-1]
+    return None
 
 def _utcnow() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")

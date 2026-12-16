@@ -156,3 +156,21 @@ test("persists a date idempotently and preserves conflicting or invalid dates", 
   assert.equal(database.prepare("SELECT game_date FROM games WHERE game_id='game-b'").get().game_date, "2023-03-21");
   database.close();
 });
+
+test("accepts the league site's sponsor name when the club registry says it is the same club", () => {
+  const database = new DatabaseSync(":memory:");
+  database.exec(`
+    CREATE TABLE teams (team_id INTEGER PRIMARY KEY, canonical_name TEXT);
+    CREATE TABLE team_aliases (team_id INTEGER, alias_name TEXT);
+    CREATE TABLE team_external_ids (team_id INTEGER, provider TEXT, external_team_id TEXT);
+    CREATE TABLE games (game_id TEXT PRIMARY KEY, league_id INTEGER, season_id INTEGER, home_team_id INTEGER, away_team_id INTEGER, home_score INTEGER, away_score INTEGER);
+    INSERT INTO teams VALUES (1, 'Pärnu Sadam'), (2, 'Tallinna Kalev');
+    INSERT INTO team_external_ids VALUES (1, 'arc_team_registry', '1:parnu'), (2, 'arc_team_registry', '1:tallinna-kalev');
+    INSERT INTO games VALUES ('estlatbl_x', 1, 20232024, 1, 2, 80, 70);
+  `);
+  const season = { seasonId: 20232024 };
+  const base = { homeScore: 80, awayScore: 70 };
+  assert.deepEqual(validateEstlatblResultMetadata(database, "estlatbl_x", season, { ...base, homeTeam: "Transcom Pärnu", awayTeam: "Tallinna Kalev/Audentes" }), []);
+  assert.ok(validateEstlatblResultMetadata(database, "estlatbl_x", season, { ...base, homeTeam: "Tallinna Kalev", awayTeam: "Tallinna Kalev" }).includes("home_team_conflict"));
+  database.close();
+});

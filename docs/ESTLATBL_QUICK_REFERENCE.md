@@ -3,7 +3,7 @@
 ## One-Time Setup
 ```bash
 cd C:\path\to\ARC
-node scripts\import\init_database.mjs
+node scripts\import\rebuild_arc.mjs --yes   # loob/taastab andmebaasi allikatest
 ```
 
 ## Manual Execution

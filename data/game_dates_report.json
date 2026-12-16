@@ -1,0 +1,140 @@
+{
+  "generated_at": "2026-11-29T22:22:51.780Z",
+  "checked": 937,
+  "written": 921,
+  "flagged": {
+    "team_double_booked": 13,
+    "implausible_hour": 2,
+    "http_403": 1
+  },
+  "games": [
+    {
+      "game_id": "estlatbl_2024212154",
+      "season_id": 20232024,
+      "last_modified": "Wed, 24 Jan 2024 10:35:42 GMT",
+      "local_date": "2024-01-24",
+      "local_hour": 12,
+      "issue": "team_double_booked"
+    },
+    {
+      "game_id": "estlatbl_2024212158",
+      "season_id": 20232024,
+      "last_modified": "Wed, 24 Jan 2024 19:22:01 GMT",
+      "local_date": "2024-01-24",
+      "local_hour": 21,
+      "issue": "team_double_booked"
+    },
+    {
+      "game_id": "estlatbl_2024212170",
+      "season_id": 20232024,
+      "last_modified": "Wed, 24 Jan 2024 19:08:25 GMT",
+      "local_date": "2024-01-24",
+      "local_hour": 21,
+      "issue": "team_double_booked"
+    },
+    {
+      "game_id": "estlatbl_2024212198",
+      "season_id": 20232024,
+      "last_modified": "Wed, 06 Mar 2024 08:23:32 GMT",
+      "local_date": "2024-03-06",
+      "local_hour": 10,
+      "issue": "implausible_hour"
+    },
+    {
+      "game_id": "estlatbl_2024212707",
+      "season_id": 20232024,
+      "last_modified": null,
+      "local_date": null,
+      "local_hour": null,
+      "issue": "http_403"
+    },
+    {
+      "game_id": "estlatbl_2025212062",
+      "season_id": 20242025,
+      "last_modified": "Fri, 10 Jan 2025 16:34:35 GMT",
+      "local_date": "2025-01-10",
+      "local_hour": 18,
+      "issue": "team_double_booked"
+    },
+    {
+      "game_id": "estlatbl_2025212063",
+      "season_id": 20242025,
+      "last_modified": "Fri, 10 Jan 2025 19:42:51 GMT",
+      "local_date": "2025-01-10",
+      "local_hour": 21,
+      "issue": "team_double_booked"
+    },
+    {
+      "game_id": "estlatbl_2025212067",
+      "season_id": 20242025,
+      "last_modified": "Wed, 05 Mar 2025 17:47:08 GMT",
+      "local_date": "2025-03-05",
+      "local_hour": 19,
+      "issue": "team_double_booked"
+    },
+    {
+      "game_id": "estlatbl_2025212075",
+      "season_id": 20242025,
+      "last_modified": "Wed, 01 Jan 2025 18:44:18 GMT",
+      "local_date": "2025-01-01",
+      "local_hour": 20,
+      "issue": "team_double_booked"
+    },
+    {
+      "game_id": "estlatbl_2025212076",
+      "season_id": 20242025,
+      "last_modified": "Wed, 01 Jan 2025 18:41:34 GMT",
+      "local_date": "2025-01-01",
+      "local_hour": 20,
+      "issue": "team_double_booked"
+    },
+    {
+      "game_id": "estlatbl_2025212144",
+      "season_id": 20242025,
+      "last_modified": "Mon, 02 Dec 2024 13:18:30 GMT",
+      "local_date": "2024-12-02",
+      "local_hour": 15,
+      "issue": "team_double_booked"
+    },
+    {
+      "game_id": "estlatbl_2025212174",
+      "season_id": 20242025,
+      "last_modified": "Mon, 02 Dec 2024 12:53:22 GMT",
+      "local_date": "2024-12-02",
+      "local_hour": 14,
+      "issue": "team_double_booked"
+    },
+    {
+      "game_id": "estlatbl_2025212180",
+      "season_id": 20242025,
+      "last_modified": "Wed, 05 Mar 2025 19:05:10 GMT",
+      "local_date": "2025-03-05",
+      "local_hour": 21,
+      "issue": "team_double_booked"
+    },
+    {
+      "game_id": "estlatbl_2026212063",
+      "season_id": 20252026,
+      "last_modified": "Mon, 16 Mar 2026 07:21:04 GMT",
+      "local_date": "2026-03-16",
+      "local_hour": 9,
+      "issue": "implausible_hour"
+    },
+    {
+      "game_id": "estlatbl_2026212090",
+      "season_id": 20252026,
+      "last_modified": "Fri, 10 Oct 2025 17:25:51 GMT",
+      "local_date": "2025-10-10",
+      "local_hour": 20,
+      "issue": "team_double_booked"
+    },
+    {
+      "game_id": "estlatbl_2026212168",
+      "season_id": 20252026,
+      "last_modified": "Fri, 10 Oct 2025 08:18:04 GMT",
+      "local_date": "2025-10-10",
+      "local_hour": 11,
+      "issue": "team_double_booked"
+    }
+  ]
+}

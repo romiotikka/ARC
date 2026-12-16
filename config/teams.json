@@ -1,0 +1,1164 @@
+{
+  "description": "Club registry per ARC league. LiveStats team names and codes are not stable (sponsor renames, codes reused by a different club, e.g. KEI). A LiveStats team is matched by its name (case/accent-insensitive), optionally limited to seasons; code is the stable ARC scope code used for overrides and player_games.provider_team_id. Unregistered teams fall back to the season-scoped LiveStats code, then exact name. See docs/ADDING_A_LEAGUE.md.",
+  "leagues": {
+    "1": [
+      {
+        "key": "vef-riga",
+        "name": "VEF Rīga",
+        "code": "VEF",
+        "names": [
+          "VEF RIGA",
+          "VEF Riga",
+          "VEF Rīga"
+        ]
+      },
+      {
+        "key": "bc-kalev",
+        "name": "BC Kalev/Cramo",
+        "code": "KAL",
+        "names": [
+          "BC Kalev/Cramo",
+          "Kalev/Cramo",
+          "Bigbank/Kalev"
+        ]
+      },
+      {
+        "key": "tallinna-kalev",
+        "name": "Tallinna Kalev",
+        "code": "TLK",
+        "names": [
+          "Tallinna Kalev",
+          "Tallinna Kalev/Audentes",
+          "Tallinn Kalev/SNABB"
+        ]
+      },
+      {
+        "key": "bk-ventspils",
+        "name": "BK Ventspils",
+        "code": "BKV",
+        "names": [
+          "BK Ventspils"
+        ]
+      },
+      {
+        "key": "tarvas",
+        "name": "Rakvere Tarvas",
+        "code": "TRV",
+        "names": [
+          "Rakvere Tarvas",
+          "BC Tarvas"
+        ]
+      },
+      {
+        "key": "bk-ogre",
+        "name": "BK Ogre",
+        "code": "OGR",
+        "names": [
+          "BK Ogre"
+        ]
+      },
+      {
+        "key": "rapla",
+        "name": "Utilitas Rapla",
+        "code": "RAP",
+        "names": [
+          "AVIS UTILITAS RAPLA",
+          "UTILITAS RAPLA"
+        ]
+      },
+      {
+        "key": "bk-liepaja",
+        "name": "BK Liepāja",
+        "code": "BKL",
+        "names": [
+          "BK Liepāja"
+        ]
+      },
+      {
+        "key": "taltech",
+        "name": "TalTech",
+        "code": "TCH",
+        "names": [
+          "TalTech",
+          "TalTech/OPTIBET",
+          "TalTech/ALEXELA"
+        ]
+      },
+      {
+        "key": "valmiera",
+        "name": "Valmiera Glass ViA",
+        "code": "VAL",
+        "names": [
+          "Valmiera Glass ViA"
+        ]
+      },
+      {
+        "key": "lu",
+        "name": "Latvijas Universitāte",
+        "code": "LAT",
+        "names": [
+          "Latvijas Universitāte"
+        ]
+      },
+      {
+        "key": "tartu",
+        "name": "Tartu Ülikool Maks & Moorits",
+        "code": "TRT",
+        "names": [
+          "Tartu Ülikool Maks & Moorits",
+          "Tartu Ülikool Maks&Moorits"
+        ]
+      },
+      {
+        "key": "viimsi",
+        "name": "Viimsi",
+        "code": "VMS",
+        "names": [
+          "KK Viimsi",
+          "KK Viimsi/Sportland",
+          "Viimsi/Sportland",
+          "Viimsi"
+        ]
+      },
+      {
+        "key": "parnu",
+        "name": "Pärnu Sadam",
+        "code": "PAR",
+        "names": [
+          "Pärnu Sadam",
+          "Transcom Pärnu",
+          "BC Pärnu"
+        ]
+      },
+      {
+        "key": "prometey",
+        "name": "BC Prometey",
+        "code": "BCP",
+        "names": [
+          "BC Prometey"
+        ]
+      },
+      {
+        "key": "zelli",
+        "name": "Rīgas Zeļļi",
+        "code": "ZEL",
+        "names": [
+          "Rīgas Zeļļi"
+        ]
+      },
+      {
+        "key": "keila-coolbet",
+        "name": "Keila Coolbet",
+        "code": "KCB",
+        "names": [
+          "Keila Coolbet",
+          "Keila Basket",
+          {
+            "name": "Keila KK",
+            "seasons": [
+              20222023,
+              20232024
+            ]
+          }
+        ]
+      },
+      {
+        "key": "keila-kk",
+        "name": "Keila KK",
+        "code": "KEI",
+        "names": [
+          {
+            "name": "Keila KK",
+            "seasons": [
+              20242025,
+              20252026,
+              20262027
+            ]
+          }
+        ]
+      },
+      {
+        "key": "rigas-ekselences-juniori",
+        "name": "Rigas Ekselences Juniori",
+        "code": "REJ",
+        "names": [
+          "Rigas Ekselences Juniori"
+        ]
+      }
+    ],
+    "2": [
+      {
+        "key": "spirou-basket",
+        "name": "Val-Dieu Spirou Basket",
+        "code": "CHA",
+        "names": [
+          "Val-Dieu Spirou Basket",
+          "Spirou Basket"
+        ]
+      },
+      {
+        "key": "oostende",
+        "name": "Coretec Oostende",
+        "code": "OOS",
+        "names": [
+          "Coretec Oostende",
+          "Filou Oostende"
+        ]
+      },
+      {
+        "key": "antwerp",
+        "name": "Windrose Giants Antwerp",
+        "code": "ANT",
+        "names": [
+          "Windrose Giants Antwerp",
+          "Telenet Giants Antwerp"
+        ]
+      },
+      {
+        "key": "mons",
+        "name": "CityX Mons",
+        "code": "MON",
+        "names": [
+          "CityX Mons",
+          "Belfius Mons-Hainaut",
+          "Union Mons-Hainaut"
+        ]
+      },
+      {
+        "key": "limburg",
+        "name": "Hubo Limburg United",
+        "code": "LIM",
+        "names": [
+          "Hubo Limburg United"
+        ]
+      },
+      {
+        "key": "groningen",
+        "name": "Donar Groningen",
+        "code": "GRO",
+        "names": [
+          "Donar Groningen"
+        ]
+      },
+      {
+        "key": "landstede-hammers",
+        "name": "Landstede Hammers",
+        "code": "ZWO",
+        "names": [
+          "Landstede Hammers"
+        ]
+      },
+      {
+        "key": "rotterdam",
+        "name": "Zeeuw & Zeeuw Rotterdam City",
+        "code": "RCB",
+        "names": [
+          "Zeeuw & Zeeuw Rotterdam City",
+          "Rotterdam City Basketball"
+        ]
+      },
+      {
+        "key": "leiden",
+        "name": "Zorg en Zekerheid Leiden",
+        "code": "LEI",
+        "names": [
+          "Zorg en Zekerheid Leiden",
+          "ZZ Leiden"
+        ]
+      },
+      {
+        "key": "den-bosch",
+        "name": "Heroes Den Bosch",
+        "code": "DBO",
+        "names": [
+          "Heroes Den Bosch"
+        ]
+      },
+      {
+        "key": "aalst",
+        "name": "Partena Professional Okapi Aalst",
+        "code": "AAL",
+        "names": [
+          "Partena Professional Okapi Aalst",
+          "Okapi Aalst"
+        ]
+      },
+      {
+        "key": "leuven",
+        "name": "AB InBev Leuven Bears",
+        "code": "LEU",
+        "names": [
+          "AB InBev Leuven Bears",
+          "Stella Artois Leuven Bears"
+        ]
+      },
+      {
+        "key": "brussels",
+        "name": "Brussels Basketball",
+        "code": "BRU",
+        "names": [
+          "Brussels Basketball",
+          "Phoenix Brussels Basketball",
+          "Circus Brussels Basketball"
+        ]
+      },
+      {
+        "key": "mechelen",
+        "name": "Kangoeroes Basket Mechelen",
+        "code": "MEC",
+        "names": [
+          "Kangoeroes Basket Mechelen",
+          "Kangeroes Basket Mechelen"
+        ]
+      },
+      {
+        "key": "kortrijk",
+        "name": "House of Talents Spurs Kortrijk",
+        "code": "KOR",
+        "names": [
+          "House of Talents Spurs Kortrijk",
+          "House of Talents Kortrijk Spurs"
+        ]
+      },
+      {
+        "key": "cb-liege",
+        "name": "CB Liège",
+        "code": "LIE",
+        "names": [
+          "CB Liège",
+          "RSW Liege Basket"
+        ]
+      },
+      {
+        "key": "zeeuw-zeeuw-feyenoord-basketball",
+        "name": "Zeeuw & Zeeuw Feyenoord Basketball",
+        "code": "FEY",
+        "names": [
+          "Zeeuw & Zeeuw Feyenoord Basketball"
+        ]
+      },
+      {
+        "key": "den-helder-suns",
+        "name": "Den Helder Suns",
+        "code": "DHE",
+        "names": [
+          "Den Helder Suns"
+        ]
+      },
+      {
+        "key": "the-hague-royals",
+        "name": "The Hague Royals",
+        "code": "HAG",
+        "names": [
+          "The Hague Royals"
+        ]
+      },
+      {
+        "key": "yoast-united",
+        "name": "QSTA United",
+        "code": "YOA",
+        "names": [
+          "Yoast United",
+          "QSTA United"
+        ]
+      },
+      {
+        "key": "bc-apollo-amsterdam",
+        "name": "BC Apollo Amsterdam",
+        "code": "AMS",
+        "names": [
+          "BC Apollo Amsterdam"
+        ]
+      },
+      {
+        "key": "aris-leeuwarden",
+        "name": "LWD Basket Leeuwarden",
+        "code": "LEE",
+        "names": [
+          "Aris Leeuwarden",
+          "LWD Basket Leeuwarden",
+          "LWD Basket"
+        ]
+      },
+      {
+        "key": "basketbal-academie-limburg",
+        "name": "Basketbal Academie Limburg",
+        "code": "weert",
+        "names": [
+          "Basketbal Academie Limburg",
+          "PrismaWorx BAL"
+        ]
+      }
+    ],
+    "3": [
+      {
+        "key": "astoria-bydgoszcz",
+        "name": "Enea Łaciate Astoria Bydgoszcz",
+        "code": "BYD",
+        "names": [
+          "Enea Łaciate Astoria Bydgoszcz",
+          "Enea Abramczyk Astoria Bydgoszcz"
+        ]
+      },
+      {
+        "key": "mks-dabrowa-gornicza",
+        "name": "MKS Dąbrowa Górnicza",
+        "code": "DAB",
+        "names": [
+          "MKS Dąbrowa Górnicza"
+        ]
+      },
+      {
+        "key": "arka-gdynia",
+        "name": "AMW Arka Gdynia",
+        "code": "GDY",
+        "names": [
+          "AMW Arka Gdynia",
+          "Asseco Arka Gdynia",
+          "Suzuki Arka Gdynia",
+          "Krajowa Grupa Spożywcza Arka Gdynia"
+        ]
+      },
+      {
+        "key": "gtk-gliwice",
+        "name": "Euvic GTK Gliwice",
+        "code": "GLI",
+        "names": [
+          "Euvic GTK Gliwice",
+          "GTK Gliwice",
+          "Tauron GTK Gliwice"
+        ]
+      },
+      {
+        "key": "start-lublin",
+        "name": "PGE Start Lublin",
+        "code": "LUB",
+        "names": [
+          "PGE Start Lublin",
+          "Polski Cukier Pszczółka Start Lublin",
+          "Polski Cukier Start Lublin",
+          "Start Lublin"
+        ]
+      },
+      {
+        "key": "stal-ostrow-wielkopolski",
+        "name": "Tasomix Rosiek Stal Ostrów Wielkopolski",
+        "code": "OST",
+        "names": [
+          "Tasomix Rosiek Stal Ostrów Wielkopolski",
+          "Arged BM Stal Ostrów Wlkp.",
+          "BM Stal Ostrów Wielkopolski",
+          "Arged BM Stal Ostrów Wielkopolski"
+        ]
+      },
+      {
+        "key": "czarni-slupsk",
+        "name": "Energa Czarni Słupsk",
+        "code": "SLU",
+        "names": [
+          "Energa Czarni Słupsk",
+          "Grupa Sierleccy Czarni Słupsk",
+          "Icon Sea Czarni Słupsk",
+          "Energa Icon Sea Czarni Słupsk"
+        ]
+      },
+      {
+        "key": "trefl-sopot",
+        "name": "Energa Trefl Sopot",
+        "code": "SOP",
+        "names": [
+          "Energa Trefl Sopot",
+          "Trefl Sopot"
+        ]
+      },
+      {
+        "key": "king-szczecin",
+        "name": "King Szczecin",
+        "code": "SZC",
+        "names": [
+          "King Szczecin"
+        ]
+      },
+      {
+        "key": "twarde-pierniki-torun",
+        "name": "Arriva Lotto Twarde Pierniki Toruń",
+        "code": "TOR",
+        "names": [
+          "Arriva Lotto Twarde Pierniki Toruń",
+          "Twarde Pierniki Toruń",
+          "Arriva Twarde Pierniki Toruń",
+          "Arriva Polski Cukier Toruń"
+        ]
+      },
+      {
+        "key": "gornik-walbrzych",
+        "name": "Górnik Zamek Książ Wałbrzych",
+        "code": "WAL",
+        "names": [
+          "Górnik Zamek Książ Wałbrzych"
+        ]
+      },
+      {
+        "key": "legia-warszawa",
+        "name": "Legia Warszawa",
+        "code": "WAR",
+        "names": [
+          "Legia Warszawa"
+        ]
+      },
+      {
+        "key": "anwil-wloclawek",
+        "name": "Anwil Włocławek",
+        "code": "WLO",
+        "names": [
+          "Anwil Włocławek"
+        ]
+      },
+      {
+        "key": "slask-wroclaw",
+        "name": "WKS Śląsk Wrocław",
+        "code": "WRO",
+        "names": [
+          "WKS Śląsk Wrocław"
+        ]
+      },
+      {
+        "key": "dziki-warszawa",
+        "name": "Dziki Warszawa",
+        "code": "WWA",
+        "names": [
+          "Dziki Warszawa"
+        ]
+      },
+      {
+        "key": "zastal-zielona-gora",
+        "name": "Zastal Zielona Góra",
+        "code": "ZIE",
+        "names": [
+          "Zastal Zielona Góra",
+          "Enea Zastal BC Zielona Góra",
+          "Enea Stelmet Zastal Zielona Góra",
+          "Orlen Zastal Zielona Góra"
+        ]
+      },
+      {
+        "key": "hydrotruck-radom",
+        "name": "HydroTruck Radom",
+        "code": "RAD",
+        "names": [
+          "HydroTruck Radom"
+        ]
+      },
+      {
+        "key": "pge-spojnia-stargard",
+        "name": "PGE Spójnia Stargard",
+        "code": "STA",
+        "names": [
+          "PGE Spójnia Stargard"
+        ]
+      },
+      {
+        "key": "rawlplug-sokol-lancut",
+        "name": "Rawlplug Sokół Łańcut ",
+        "code": "ŁAŃ",
+        "names": [
+          "Rawlplug Sokół Łańcut ",
+          "Sewertronics Sokół Łańcut",
+          "Domelo Sokół Łańcut",
+          "Muszynianka Domelo Sokół Łańcut"
+        ]
+      },
+      {
+        "key": "miasto-szkla-krosno",
+        "name": "Miasto Szkła Krosno",
+        "code": "KRO",
+        "names": [
+          "Miasto Szkła Krosno"
+        ]
+      }
+    ],
+    "4": [
+      {
+        "key": "u-bt-cluj-napoca",
+        "name": "U-BT Cluj-Napoca",
+        "code": "UBT",
+        "names": [
+          "ACS U-Banca Transilvania Cluj-Napoca",
+          "U-Banca Transilvania Cluj-Napoca",
+          "U-BT Cluj-Napoca"
+        ]
+      },
+      {
+        "key": "bc-csu-sibiu",
+        "name": "BC CSU Sibiu",
+        "code": "SIB",
+        "names": [
+          "BC CSU Sibiu",
+          "CSU Sibiu"
+        ]
+      },
+      {
+        "key": "cs-dinamo-bucuresti",
+        "name": "CS Dinamo Bucuresti",
+        "code": "DIN",
+        "names": [
+          "CS Dinamo Bucuresti"
+        ]
+      },
+      {
+        "key": "csm-vskc-miercurea-ciuc",
+        "name": "CSM VSKC Miercurea Ciuc",
+        "code": "MCI",
+        "names": [
+          "CSM VSKC Miercurea Ciuc"
+        ]
+      },
+      {
+        "key": "cs-rapid-bucuresti",
+        "name": "CS Rapid Bucuresti",
+        "code": "CSR",
+        "names": [
+          "CS Rapid Bucuresti"
+        ]
+      },
+      {
+        "key": "csm-targu-jiu",
+        "name": "CSM Targu Jiu",
+        "code": "TGJ",
+        "names": [
+          "CS Municipal Targu Jiu",
+          "CSM Targu Jiu"
+        ]
+      },
+      {
+        "key": "csm-galati",
+        "name": "CSM Galati",
+        "code": "GAL",
+        "names": [
+          "CS Municipal Galati",
+          "CSM Galati"
+        ]
+      },
+      {
+        "key": "cso-voluntari",
+        "name": "CSO Voluntari",
+        "code": "VOL",
+        "names": [
+          "CSO Voluntari"
+        ]
+      },
+      {
+        "key": "csm-csu-oradea",
+        "name": "CSM CSU Oradea",
+        "code": "ORD",
+        "names": [
+          "CSM CSU Oradea",
+          "CSM CSU Raiffeisen Oradea"
+        ]
+      },
+      {
+        "key": "cs-municipal-2007-focsani",
+        "name": "CS Municipal 2007 Focsani",
+        "code": "FOC",
+        "names": [
+          "CS Municipal 2007 Focsani",
+          "CSM 2007 Focsani"
+        ]
+      },
+      {
+        "key": "cs-scm-politehnica-timisoara",
+        "name": "CS SCM Politehnica Timisoara",
+        "code": "TIM",
+        "names": [
+          "CS SCM Timisoara",
+          "CS SCM OHMA Timisoara",
+          "SCM OHMA Mozzart Bet Timisoara",
+          "SCM winsed.swiss Mozzart Bet Timisoara",
+          "SCM winsed.swiss Timisoara",
+          "CS SCM Politehnica Timisoara"
+        ]
+      },
+      {
+        "key": "csm-baschet-petrolul-ploiesti",
+        "name": "CSM Petrolul BBA Ploiesti",
+        "code": "MUP",
+        "names": [
+          "CS Municipal Ploiesti",
+          "CSM Baschet Petrolul Ploiesti",
+          "CSM BBA Petrolul Ploiesti",
+          "CSM Petrolul BBA Ploiesti"
+        ]
+      },
+      {
+        "key": "csa-steaua-bucuresti",
+        "name": "CSA Steaua Bucuresti",
+        "code": "STE",
+        "names": [
+          "CSA Steaua Bucuresti",
+          "CSA Steaua Sharks Bucuresti",
+          "Steaua Bucuresti"
+        ]
+      },
+      {
+        "key": "fc-arges-pitesti",
+        "name": "FC Arges Pitesti",
+        "code": "PIT",
+        "names": [
+          "FC Arges Pitesti"
+        ]
+      },
+      {
+        "key": "csm-csu-constanta",
+        "name": "CSM CSU Constanta",
+        "code": "CTA",
+        "names": [
+          "ABC Athletic Neptun Constanta",
+          "CSM Constanta",
+          "CSM CSU Constanta",
+          "CSM ABC Athletic Constanta"
+        ]
+      },
+      {
+        "key": "scmu-craiova",
+        "name": "SCMU Craiova",
+        "code": "CRV",
+        "names": [
+          "SCMU Craiova",
+          "SCM Universitatea Craiova"
+        ]
+      },
+      {
+        "key": "abc-laguna-bucuresti",
+        "name": "ABC Laguna Bucuresti",
+        "code": "LAG",
+        "names": [
+          "ABC Laguna Bucuresti"
+        ]
+      },
+      {
+        "key": "cs-municipal-targu-mures",
+        "name": "CS Municipal Targu Mures",
+        "code": "MTM",
+        "names": [
+          "CS Municipal Targu Mures",
+          "CSM Targu Mures"
+        ]
+      },
+      {
+        "key": "csm-corona-brasov",
+        "name": "CSM Corona Brasov",
+        "code": "BRV",
+        "names": [
+          "CSM Corona Brasov"
+        ]
+      },
+      {
+        "key": "cs-valcea-1924-ramnicu-valcea",
+        "name": "CS Valcea 1924 Ramnicu Valcea",
+        "code": "VAL",
+        "names": [
+          "CS Valcea 1924",
+          "CS Valcea 1924 Ramnicu Valcea"
+        ]
+      }
+    ],
+    "5": [
+      {
+        "key": "bc-komarno",
+        "name": "BC Komárno",
+        "code": "KOM",
+        "names": [
+          "BC Komárno"
+        ]
+      },
+      {
+        "key": "bc-prievidza",
+        "name": "BC Prievidza",
+        "code": "PDA",
+        "names": [
+          "BC Prievidza"
+        ]
+      },
+      {
+        "key": "iskra-svit",
+        "name": "Iskra Svit",
+        "code": "SVT",
+        "names": [
+          "Iskra Svit",
+          "BK Iskra Svit"
+        ]
+      },
+      {
+        "key": "bkm-lucenec",
+        "name": "BKM Lučenec",
+        "code": "LUC",
+        "names": [
+          "BKM Lučenec",
+          "BKM Mimel Lučenec"
+        ]
+      },
+      {
+        "key": "bc-slovan-bratislava",
+        "name": "BC Slovan Bratislava",
+        "code": "SLB",
+        "names": [
+          "BC Slovan Bratislava",
+          "Slovan Bratislava",
+          "Inter Bratislava",
+          "BK Inter Bratislava"
+        ]
+      },
+      {
+        "key": "inter-basket",
+        "name": "Inter Basket",
+        "code": "INB",
+        "names": [
+          "Inter Basket"
+        ]
+      },
+      {
+        "key": "patrioti-levice",
+        "name": "Patrioti Levice",
+        "code": "LEV",
+        "names": [
+          "Patrioti Levice",
+          "Levickí Patrioti"
+        ]
+      },
+      {
+        "key": "sbk-junior-levice",
+        "name": "ŠBK Junior Levice",
+        "code": "JLV",
+        "names": [
+          "ŠBK Junior Levice"
+        ]
+      },
+      {
+        "key": "mbk-handlova",
+        "name": "MBK Baník Handlová",
+        "code": "HAN",
+        "names": [
+          "MBK Baník Handlová",
+          "MBK Handlová"
+        ]
+      },
+      {
+        "key": "spisski-rytieri",
+        "name": "Spišskí Rytieri",
+        "code": "SNV",
+        "names": [
+          "Spišskí Rytieri"
+        ]
+      },
+      {
+        "key": "slavia-spu-nitra",
+        "name": "Slávia SPU Nitra",
+        "code": "SPU",
+        "names": [
+          "Slávia SPU Nitra"
+        ]
+      },
+      {
+        "key": "nitra-blue-wings",
+        "name": "Nitra Blue Wings",
+        "code": "NBW",
+        "names": [
+          "Nitra Blue Wings"
+        ]
+      },
+      {
+        "key": "kosice-wolves",
+        "name": "Košice Wolves",
+        "code": "KEW",
+        "names": [
+          "Košice Wolves"
+        ]
+      },
+      {
+        "key": "nextgen-slovakia",
+        "name": "NEXTGEN Slovakia",
+        "code": "NXT",
+        "names": [
+          "NEXTGEN Slovakia"
+        ]
+      }
+    ],
+    "6": [
+      {
+        "key": "bc-nokia",
+        "name": "BC Nokia",
+        "code": "NOK",
+        "names": [
+          "BC Nokia"
+        ]
+      },
+      {
+        "key": "bisons-loimaa",
+        "name": "Bisons Loimaa",
+        "code": "BIS",
+        "names": [
+          "Bisons Loimaa"
+        ]
+      },
+      {
+        "key": "helsinki-seagulls",
+        "name": "Helsinki Seagulls",
+        "code": "SEA",
+        "names": [
+          "Helsinki Seagulls"
+        ]
+      },
+      {
+        "key": "tapiolan-honka",
+        "name": "Tapiolan Honka",
+        "code": "HON",
+        "names": [
+          "Tapiolan Honka",
+          "Honka"
+        ]
+      },
+      {
+        "key": "karhu-basket",
+        "name": "Karhu Basket",
+        "code": "KAR",
+        "names": [
+          "Karhu Basket",
+          "Karhu Kauhajoki",
+          "Kauhajoki"
+        ]
+      },
+      {
+        "key": "kataja-basket",
+        "name": "Kataja Basket",
+        "code": "KAT",
+        "names": [
+          "Kataja Basket",
+          "Kataja"
+        ]
+      },
+      {
+        "key": "kipina-basket",
+        "name": "Kipinä Basket",
+        "code": "KIP",
+        "names": [
+          "Kipinä Basket",
+          "Kipina"
+        ]
+      },
+      {
+        "key": "kobrat",
+        "name": "Kobrat",
+        "code": "KOB",
+        "names": [
+          "Kobrat",
+          "Korikobrat",
+          "Lapuan Korikobrat"
+        ]
+      },
+      {
+        "key": "kouvot",
+        "name": "Kouvot",
+        "code": "KOU",
+        "names": [
+          "Kouvot",
+          "Kouvot Kouvola",
+          "Kouvot Basket"
+        ]
+      },
+      {
+        "key": "ktp-basket",
+        "name": "KTP-Basket",
+        "code": "KTP",
+        "names": [
+          "KTP-Basket",
+          "KTP",
+          "KTP Kotka Basket"
+        ]
+      },
+      {
+        "key": "lahti-basketball",
+        "name": "Lahti Basketball",
+        "code": "LAB",
+        "names": [
+          "Lahti Basketball"
+        ]
+      },
+      {
+        "key": "tampereen-pyrinto",
+        "name": "Tampereen Pyrintö",
+        "code": "PYR",
+        "names": [
+          "Tampereen Pyrintö",
+          "Pyrintö",
+          "Pyrinto Tampere"
+        ]
+      },
+      {
+        "key": "salon-vilpas",
+        "name": "Salon Vilpas",
+        "code": "VIL",
+        "names": [
+          "Salon Vilpas",
+          "Vilpas"
+        ]
+      },
+      {
+        "key": "uu-korihait",
+        "name": "UU-Korihait",
+        "code": "UKI",
+        "names": [
+          "UU-Korihait",
+          "Korihait",
+          "UU-Korihait Uusikaupunki"
+        ]
+      }
+    ],
+    "7": [
+      {
+        "key": "zalgiris",
+        "name": "Žalgiris Kaunas",
+        "code": "ZAL",
+        "names": [
+          "Žalgiris Kaunas",
+          "Zalgiris Kaunas",
+          "Zalgiris",
+          "Žalgiris"
+        ]
+      },
+      {
+        "key": "rytas",
+        "name": "Rytas Vilnius",
+        "code": "RYT",
+        "names": [
+          "Rytas Vilnius",
+          "Rytas"
+        ]
+      },
+      {
+        "key": "lietkabelis",
+        "name": "Lietkabelis",
+        "code": "LIE",
+        "names": [
+          "Lietkabelis",
+          "7bet-Lietkabelis"
+        ]
+      },
+      {
+        "key": "neptunas",
+        "name": "Neptūnas Klaipėda",
+        "code": "NEP",
+        "names": [
+          "Neptūnas",
+          "Neptunas",
+          "Klaipėdos Neptūnas"
+        ]
+      },
+      {
+        "key": "juventus",
+        "name": "Juventus Utena",
+        "code": "JUV",
+        "names": [
+          "Juventus",
+          "Uniclub Bet-Juventus"
+        ]
+      },
+      {
+        "key": "jonava",
+        "name": "Jonava",
+        "code": "JON",
+        "names": [
+          "Jonava",
+          "CBet Jonava",
+          "Jonava Hipocredit",
+          "CBet",
+          "Hipocredit"
+        ]
+      },
+      {
+        "key": "nevezis",
+        "name": "Nevėžis Kėdainiai",
+        "code": "NEV",
+        "names": [
+          "Nevėžis",
+          "Nevezis",
+          "Nevėžis-Optibet",
+          "Nevėžis-Paskolų klubas"
+        ]
+      },
+      {
+        "key": "siauliai",
+        "name": "Šiauliai",
+        "code": "SIA",
+        "names": [
+          "Šiauliai",
+          "Siauliai",
+          "Šiauliai-Casino Admiral"
+        ]
+      },
+      {
+        "key": "gargzdai",
+        "name": "Gargždai",
+        "code": "GAR",
+        "names": [
+          "Gargždai",
+          "Gargzdai"
+        ]
+      },
+      {
+        "key": "wolves",
+        "name": "Wolves Vilnius",
+        "code": "WOL",
+        "names": [
+          "Wolves",
+          "BC Wolves",
+          "Wolves Twinsbet"
+        ]
+      },
+      {
+        "key": "mazeikiai",
+        "name": "Mažeikiai",
+        "code": "MAZ",
+        "names": [
+          "Mažeikiai",
+          "Mazeikiai",
+          "M Basket-Delamode"
+        ]
+      },
+      {
+        "key": "taurage",
+        "name": "Tauragė",
+        "code": "TAU",
+        "names": [
+          "Tauragė",
+          "Taurage"
+        ]
+      },
+      {
+        "key": "pieno-zvaigzdes",
+        "name": "Pieno žvaigždės Pasvalys",
+        "code": "PIE",
+        "names": [
+          "Pieno žvaigždės",
+          "Pieno Zvaigzdes"
+        ]
+      },
+      {
+        "key": "prienai",
+        "name": "Prienai",
+        "code": "PRI",
+        "names": [
+          "Prienai"
+        ]
+      },
+      {
+        "key": "dzukija",
+        "name": "Dzūkija Alytus",
+        "code": "DZU",
+        "names": [
+          "Dzūkija",
+          "Alytaus Dzukija"
+        ]
+      }
+    ]
+  }
+}

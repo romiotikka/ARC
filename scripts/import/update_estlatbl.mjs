@@ -44,8 +44,8 @@ class UpdateOrchestrator {
     const args = {
       allSeasons: false,
       recentCount: 2,
-      importAll: false,
-      importLimit: 5,
+      importAll: true,
+      importLimit: null,
     };
 
     for (let index = 2; index < argv.length; index += 1) {
@@ -60,6 +60,7 @@ class UpdateOrchestrator {
         args.importAll = true;
       } else if (arg === "--import-limit") {
         args.importLimit = Number(argv[index + 1]);
+        args.importAll = false;
         index += 1;
       }
     }

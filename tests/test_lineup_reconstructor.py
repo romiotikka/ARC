@@ -19,6 +19,7 @@ from lineup_reconstructor import (
     group_substitutions_by_batch,
     lineup_hash_for_players,
     logical_period_number,
+    load_game_row_by_id,
     LineupTransitionError,
     process_game,
     prepare_team_substitutions,
@@ -105,6 +106,69 @@ class LineupReconstructorTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM lineup_segments WHERE game_id='atomic-game'").fetchone()[0], 1)
         failed = self.db.execute("SELECT snapshot_id,status FROM reconstruction_runs WHERE game_id='atomic-game' ORDER BY reconstruction_run_id DESC LIMIT 1").fetchone()
         self.assertEqual((failed[0], failed[1]), (new_snapshot, "failed"))
+
+    def test_load_game_row_selects_the_correct_normalization_version(self) -> None:
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("INSERT INTO teams(team_id,canonical_name) VALUES(3,'Team 3')")
+        self.db.execute("INSERT INTO games(game_id,league_id,season_id,home_team_id,away_team_id,status) VALUES('multi-normalizer-game',1,1,2,3,'boxscore_imported')")
+        self.db.execute("INSERT INTO source_livestats_games(game_id,league_id,season_id,provider_game_id,match_id,json_url) VALUES('multi-normalizer-game',1,1,'provider-multi','multi','mock://unused')")
+        snapshot_id = self.db.execute(
+            """INSERT INTO source_game_snapshots(game_id,provider,provider_game_id,capture_kind,payload_gzip,captured_body_sha256)
+               VALUES('multi-normalizer-game','fiba_livestats','provider-multi','initial_import',?,?)""",
+            (b'raw', 'a' * 64),
+        ).lastrowid
+        normalization_ids = []
+        decision_ids = []
+        for version in (3, 4):
+            normalization_id = self.db.execute(
+                """INSERT INTO source_snapshot_normalizations(snapshot_id,game_id,normalizer_version,normalized_json_gzip,normalized_sha256,status)
+                   VALUES(?,'multi-normalizer-game',?,?,?,'complete')""",
+                (snapshot_id, f'arc-livestats-source-v{version}', b'{}', str(version) * 64),
+            ).lastrowid
+            decision_set_id = self.db.execute(
+                """INSERT INTO identity_decision_sets(normalization_id,decision_set_version,resolver_version,decision_set_sha256,status)
+                   VALUES(?,1,?,?, 'complete')""",
+                (normalization_id, f'resolver-v{version}', str(version) * 64),
+            ).lastrowid
+            normalization_ids.append(normalization_id)
+            decision_ids.append(decision_set_id)
+
+        old_normalization, new_normalization = normalization_ids
+        old_decisions, new_decisions = decision_ids
+        self.db.execute(
+            "INSERT INTO active_game_source_snapshots(game_id,snapshot_id,normalization_id) VALUES('multi-normalizer-game',?,?)",
+            (snapshot_id, old_normalization),
+        )
+        self.db.execute(
+            "INSERT INTO active_identity_decision_sets(game_id,normalization_id,decision_set_id) VALUES('multi-normalizer-game',?,?)",
+            (old_normalization, old_decisions),
+        )
+        self.db.commit()
+
+        # Normal operation must follow the active normalization pointer.
+        active_row = load_game_row_by_id(self.db, 'multi-normalizer-game')
+        self.assertEqual(active_row['normalization_id'], old_normalization)
+        self.assertEqual(active_row['decision_set_id'], old_decisions)
+
+        # Explicit snapshot reconstruction must select the latest normalization
+        # version for that snapshot, not an arbitrary row from the JOIN.
+        latest_row = load_game_row_by_id(self.db, 'multi-normalizer-game', int(snapshot_id))
+        self.assertEqual(latest_row['normalization_id'], new_normalization)
+        self.assertEqual(latest_row['decision_set_id'], new_decisions)
+
+        self.db.execute("DELETE FROM active_identity_decision_sets WHERE game_id='multi-normalizer-game'")
+        self.db.execute(
+            "UPDATE active_game_source_snapshots SET normalization_id=? WHERE game_id='multi-normalizer-game'",
+            (new_normalization,),
+        )
+        self.db.execute(
+            "INSERT INTO active_identity_decision_sets(game_id,normalization_id,decision_set_id) VALUES('multi-normalizer-game',?,?)",
+            (new_normalization, new_decisions),
+        )
+        self.db.commit()
+        promoted_row = load_game_row_by_id(self.db, 'multi-normalizer-game')
+        self.assertEqual(promoted_row['normalization_id'], new_normalization)
+        self.assertEqual(promoted_row['decision_set_id'], new_decisions)
 
     def tearDown(self) -> None:
         self.db.close()
@@ -276,6 +340,31 @@ class LineupReconstructorTests(unittest.TestCase):
         self.db.execute("UPDATE player_games SET player_id=99 WHERE game_id='starter-game' AND shirt_number='1'")
         with self.assertRaises(LineupTransitionError) as caught:
             build_team_roster(roster, "1", self.db, {}, "starter-game", "2")
+        self.assertEqual(caught.exception.code, FAILURE_PLAYER_IDENTITY_CONFLICT)
+
+    def _gosnell_game(self) -> dict:
+        self.db.execute("INSERT INTO teams(team_id,canonical_name) VALUES(7,'Gosnell opponent')")
+        self.db.execute("INSERT INTO games(game_id,league_id,season_id,home_team_id,away_team_id,status) VALUES('gosnell-game',1,1,2,7,'boxscore_imported')")
+        self.db.execute("INSERT INTO players(player_id,canonical_name) VALUES(501,'Niko Demetrius Gosnell')")
+        team_players = {"1": {"name": "D. Gosnell", "firstName": "D.", "familyName": "Gosnell", "shirtNumber": "3", "starter": 1}}
+        self.db.execute("INSERT INTO player_games(game_id,player_id,team_id,player_name,team_name,shirt_number,starter) VALUES('gosnell-game',501,2,'D. Gosnell','Team 2','3',1)")
+        for pid in range(502, 506):
+            name = f"Starter {pid} Player"
+            self.db.execute("INSERT INTO players(player_id,canonical_name) VALUES(?,?)", (pid, name))
+            team_players[str(pid)] = {"name": name, "firstName": f"Starter {pid}", "familyName": "Player", "shirtNumber": str(pid), "starter": 1}
+            self.db.execute("INSERT INTO player_games(game_id,player_id,team_id,player_name,team_name,shirt_number,starter) VALUES('gosnell-game',?,2,?,'Team 2',?,1)", (pid, name, str(pid)))
+        return {"tm": {"1": {"name": "Team 2", "pl": team_players}}}
+
+    def test_manual_decision_with_differing_initial_is_not_a_conflict(self) -> None:
+        """'D. Gosnell' mapped by an override to 'Niko Demetrius Gosnell' is valid."""
+        roster = self._gosnell_game()
+        with patch.object(reconstructor, "_decision_confirms_row", return_value=True):
+            self.assertEqual(set(build_team_roster(roster, "1", self.db, {}, "gosnell-game", "2")), {"501", "502", "503", "504", "505"})
+
+    def test_source_name_is_not_trusted_without_matching_decision(self) -> None:
+        roster = self._gosnell_game()
+        with patch.object(reconstructor, "_decision_confirms_row", return_value=False), self.assertRaises(LineupTransitionError) as caught:
+            build_team_roster(roster, "1", self.db, {}, "gosnell-game", "2")
         self.assertEqual(caught.exception.code, FAILURE_PLAYER_IDENTITY_CONFLICT)
 
     def test_starter_name_only_ambiguity_is_not_guessed(self) -> None:
@@ -771,6 +860,57 @@ class LineupReconstructorTests(unittest.TestCase):
         result = apply_substitution_batch(lineup, groups[0], "away", 2, "06:11:00")
         self.assertEqual(result, {"1", "4", "5", "6", "7"})
         self.assertEqual(lineup, {"1", "2", "3", "4", "5"})
+
+    def _sub(self, action: int, direction: str, player: str) -> dict:
+        return {"actionNumber": action, "index": action, "subType": direction, "player_id": player}
+
+    def test_stale_copy_of_an_applied_substitution_is_ignored(self) -> None:
+        """LiveStats kept the old copy of a corrected sub: out player off, in player on."""
+        reconstructor.SUBSTITUTION_REPAIRS.clear()
+        lineup = {"1", "2", "3", "4", "6"}
+        batch = [self._sub(417, "out", "5"), self._sub(418, "in", "6")]
+        self.assertEqual(apply_substitution_batch(lineup, batch, "away", 2, "01:40:00"), lineup)
+        self.assertEqual(len(reconstructor.SUBSTITUTION_REPAIRS), 1)
+        self.assertEqual(reconstructor.SUBSTITUTION_REPAIRS[0]["original_error"], "OUT_PLAYER_NOT_PRESENT")
+
+    def test_in_and_straight_back_out_nets_to_the_real_change(self) -> None:
+        lineup = {"68", "70", "73", "76", "205"}
+        batch = [self._sub(617, "in", "67"), self._sub(618, "out", "73"), self._sub(619, "in", "205"), self._sub(623, "out", "205")]
+        self.assertEqual(apply_substitution_batch(lineup, batch, "away", 3, "00:30:00"), {"67", "68", "70", "76", "205"})
+
+    def test_unbalanced_stale_substitution_is_not_guessed(self) -> None:
+        lineup = {"1", "2", "3", "4", "5"}
+        batch = [self._sub(10, "out", "1"), self._sub(11, "out", "9"), self._sub(12, "in", "7")]
+        with self.assertRaises(LineupTransitionError):
+            apply_substitution_batch(lineup, batch, "home", 1, "05:00:00")
+
+    def test_out_then_back_in_without_replacement_cancels(self) -> None:
+        """estlatbl_2027212018: 'out Kohs' entered at 7:52, Kohs back in at 7:16, nobody else moved."""
+        reconstructor.SUBSTITUTION_REPAIRS.clear()
+        subs = [
+            {**self._sub(526, "out", "661"), "period": 4, "clock": "07:52:00"},
+            {**self._sub(530, "in", "32"), "period": 4, "clock": "07:52:00"},
+            {**self._sub(540, "out", "69"), "period": 4, "clock": "07:52:00"},
+            {**self._sub(541, "in", "69"), "period": 4, "clock": "07:16:00"},
+            {**self._sub(563, "out", "69"), "period": 4, "clock": "06:22:00"},
+            {**self._sub(564, "in", "5"), "period": 4, "clock": "06:22:00"},
+        ]
+        kept = reconstructor.cancel_out_then_back_in(subs, "g", "away")
+        self.assertEqual([item["actionNumber"] for item in kept], [526, 530, 563, 564])
+        self.assertEqual(reconstructor.SUBSTITUTION_REPAIRS[0]["actions"], [540, 541])
+
+    def test_activity_adds_the_player_who_plays_next(self) -> None:
+        future = [("play", "2", ""), ("sub", "8", "in"), ("play", "7", "")]
+        self.assertEqual(reconstructor.infer_lineup_from_activity({"1", "2", "3", "4"}, future, None), {"1", "2", "3", "4", "7"})
+
+    def test_activity_removes_the_player_who_subs_in_next(self) -> None:
+        future = [("play", "1", ""), ("sub", "6", "in")]
+        self.assertEqual(reconstructor.infer_lineup_from_activity({"1", "2", "3", "4", "5", "6"}, future, None), {"1", "2", "3", "4", "5"})
+
+    def test_activity_rejects_a_five_contradicted_by_later_play(self) -> None:
+        future = [("play", "9", "")]
+        self.assertIsNone(reconstructor.infer_lineup_from_activity({"1", "2", "3", "4", "5"}, future, None))
+        self.assertIsNone(reconstructor.infer_lineup_from_activity({"1", "2", "3", "4"}, [("sub", "9", "in")], None))
 
     def test_four_and_six_player_batches_fail_without_mutating_previous_state(self) -> None:
         cases = (

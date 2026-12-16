@@ -4,7 +4,7 @@
 # Concrete adapters may have optional HTTP/configuration dependencies.
 from .base import IdentityProvider
 
-__all__ = ["ApiSportsProvider", "BasketProvider", "IdentityProvider"]
+__all__ = ["ApiSportsProvider", "BasketProvider", "BnxtProvider", "IdentityProvider"]
 
 
 def __getattr__(name: str):
@@ -16,4 +16,8 @@ def __getattr__(name: str):
         from .basket import BasketProvider
 
         return BasketProvider
+    if name == "BnxtProvider":
+        from .bnxt import BnxtProvider
+
+        return BnxtProvider
     raise AttributeError(name)

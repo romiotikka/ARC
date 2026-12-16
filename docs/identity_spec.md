@@ -1,6 +1,6 @@
 # ARC Identity System Specification (Identity v2)
 
-Version: 1.0
+Version: 1.2 (2026-11-29: resolution policy §16, scoped overrides §14)
 Status: Approved Architecture
 Author: ARC Project
 
@@ -57,17 +57,24 @@ The parser only imports basketball data.
 
 The parser provides:
 
-- LiveStats player name
-- team_id
-- season_id
-- league_id
-- jersey number (if available)
+- LiveStats display name and full name fields, when available
+- ARC team_id, season_id, and league_id
+- jersey number
+- provider player ID, when the feed supplies one
+- LiveStats `pno` as a roster/event occurrence key
 
 The parser then requests:
 
-player_id = resolver.resolve(context)
+`player_id = resolver.resolve(context)`
 
-The parser never decides player identity.
+The parser never decides persistent player identity. LiveStats `pno` is not a
+persistent player ID and must not be written as a global `player_external_ids`
+identity. In the FIBA LiveStats payload, the `pno` used by play-by-play events
+corresponds to the key of the player in that team's `pl` roster object. The
+importer must index and persist that roster-entry key as the occurrence-level
+`pno`; it must not expect a separate `player.pno` property. It is scoped to the
+source roster/game and links play-by-play events to the corresponding roster
+occurrence.
 
 ---
 
@@ -103,101 +110,83 @@ player_id
 
 # 4. Resolver Algorithm
 
-Step 1
+## Step 1 — Find candidates by name
 
-Attempt to resolve the player using existing ARC identities.
+Names are used primarily as a search key. The resolver uses the incoming name,
+initials, full-name fields, and known aliases to find plausible candidates in
+ARC and in the configured provider roster.
 
-Inputs:
+A name match alone is never sufficient to automatically assign an ARC
+`player_id`, even when the full name is an exact match. Names discover the
+candidate set; they do not prove identity.
 
-- aliases
-- canonical names
-- previous confirmations
-- team
-- season
-- jersey number
+## Step 2 — Check provider player IDs
 
-If exactly one confident match exists:
+For each provider roster candidate, check its provider-native player ID against
+`player_external_ids` using the provider namespace. A confirmed mapping to an
+ARC `player_id` is strong identity evidence.
 
-RETURN player_id
+IDs from different providers must never be compared directly. For example, an
+API-Sports player ID and a LiveStats `pno` are different identifiers with
+different scopes and meanings.
 
----
+## Step 3 — Check jersey number
 
-Step 2
+Compare the LiveStats jersey number with the candidate's jersey number in the
+same team/season roster context.
 
-Request the current roster from API-Sports.
+- A matching jersey number is a primary discriminator after the name search
+  has found plausible candidates.
+- If multiple provider candidates share the same full name, a unique matching
+  jersey selects the candidate whose roster number agrees with LiveStats.
+- A supplied but conflicting jersey number blocks automatic matching when no
+  equally strong name candidate has the matching jersey, and sends the case to
+  Manual Review.
+- If a provider player ID is already mapped to an ARC identity but its jersey
+  conflicts with LiveStats, the resolver must send the contradiction to Manual
+  Review; it must not silently switch to another candidate.
+- If the provider candidate has no jersey number, automatic matching requires
+  a previously confirmed provider player ID or matching same-team/season ARC
+  game history.
+- Jersey numbers are not assumed to be permanent across seasons or teams.
 
-The resolver searches only inside the returned roster.
+Provider-native team and season IDs are used to fetch the correct roster. They
+must not be compared numerically or textually with ARC internal team/season IDs.
 
-Global player searches should be avoided whenever possible.
+## Step 4 — Resolve or review
 
-API-Sports is the primary identity provider.
+Automatic matching is permitted when the candidate name is plausible and there
+is independent identity evidence:
 
----
+1. a confirmed provider player ID, with no contradictory name/jersey evidence;
+2. a unique matching jersey in the provider roster, among candidates found by
+   the name search;
+3. a matching jersey in the same team/season ARC game history.
 
-Step 3
+If evidence conflicts, more than one candidate remains, or only name evidence
+is available, send the occurrence to Manual Review. Do not create a duplicate
+player merely because the resolver cannot safely identify an existing one.
 
-If API-Sports cannot confidently resolve the player:
+## Step 5 — Create genuinely new players
 
-Use a local provider.
-
-Examples:
-
-- Basket.ee
-- federation databases
-- league-specific providers
-
-Local providers are especially important for:
-
-- EstLat
-- KML
-- other domestic competitions
-
----
-
-Step 4
-
-If the player matches an existing ARC player:
-
-Update the existing identity.
-
-Never create a duplicate player.
-
----
-
-Step 5
-
-If no ARC player matches:
-
-Estimate confidence that the player is genuinely new.
-
-If confidence >= 85%
-
-Create new ARC player.
-
-If confidence < 85%
-
-Send to Manual Review.
+Create a new unverified ARC player only when the name search finds no plausible
+existing ARC identity and no configured provider candidate requires review.
+If a plausible existing identity is found but cannot be confirmed by an ID or
+jersey signal, require Manual Review instead of creating a duplicate.
 
 ---
 
-# 5. Confidence Principles
+# 5. Identifier Roles
 
-Confidence should consider:
-
-- last name
-- first name / initial
-- aliases
-- jersey number
-- team
-- season
-- provider roster
-- birth date
-- height
-- nationality
-
-No single attribute should determine identity.
-
----
+| Identifier | Scope | Purpose |
+|---|---|---|
+| ARC `player_id` | ARC-wide | Permanent internal player identity |
+| API-Sports player ID | API-Sports | Persistent provider identity, stored in `player_external_ids` |
+| Other provider player ID | Provider-specific | Persistent provider identity, stored with its provider namespace |
+| LiveStats provider player ID, when supplied | LiveStats provider | Source ID stored with the LiveStats provider namespace |
+| LiveStats `pno` | Source roster/game | Links play-by-play events to the roster occurrence; not a global identity |
+| Jersey number | Team/roster context | Corroborates identity within the relevant team and season |
+| Player name | Search key | Finds plausible candidates; not identity proof by itself |
 
 # 6. Player Updates
 
@@ -330,19 +319,24 @@ to the resolver because Basket team IDs change by season and the existing ARC
 external-team-ID table has no season key. This does not write mappings or
 identities during configuration loading.
 
-Within the selected team-season roster, full names are compared in either
-display order. Jersey numbers can separate similar initial forms. A full-name
-candidate whose jersey conflicts with another plausible roster member's jersey
-requires REVIEW. Provider-based automatic matching requires a matching jersey
-in the mapped team-season roster when name evidence is based on initials or is
-otherwise non-strong. A unique strong full-name match may resolve without a
-jersey. A conflicting jersey remains REVIEW, and a number alone never
-establishes identity. Weak, malformed local structured-name candidates do not block a
-strong provider match unless they have verified identity status or matching
-team-season-player-game evidence. Multiple strong local or provider candidates
-remain REVIEW. If Basket has no usable roster candidate or mapping, API-Sports
-is tried next. A strong Basket candidate is not replaced by weaker API-Sports
-name evidence. Conflicting provider candidates remain REVIEW.
+Within the selected team-season roster, names are compared in either display
+order and used to discover plausible candidates. A full-name match alone never
+confirms identity. A matching jersey number is the primary roster discriminator;
+a previously mapped provider-native player ID can independently confirm the
+candidate when name evidence is consistent and no jersey contradiction exists.
+If multiple Basket candidates remain plausible without a unique ID/jersey
+confirmation, the resolver stops and sends the case to REVIEW rather than asking
+API-Sports to choose between them. If Basket returns one unconfirmed candidate,
+API-Sports may be checked as a fallback for independent ID or jersey evidence.
+A strong Basket candidate is not replaced by weaker API-Sports name evidence.
+Conflicting provider candidates remain REVIEW.
+
+LiveStats `pno` is also checked when linking play-by-play events to the roster.
+It is a game/team-scoped roster-occurrence identifier, not a persistent player
+identity. When present, event `pno`, provider player ID, jersey number, and
+resolved roster name must point to the same roster occurrence; contradictory
+signals leave the event unresolved for review rather than allowing name-only
+fallback. A supplied `pno` is never written as a global external player ID.
 
 To add a Basket season, verify its `setSid` and team IDs from that season's
 participating-teams page, then add only confirmed LiveStats-code/team-ID pairs
@@ -518,17 +512,22 @@ Resolver may expand player position over time.
 
 # 14. Manual Review
 
-Manual Review should be used whenever confidence is insufficient.
+Manual Review is used only when evidence is missing or contradictory
+(common names without independent evidence, conflicting provider data,
+transfers no signal confirms). It is expected to be rare.
 
-Examples:
+A human decision is an **identity override** scoped to one player-team-season:
+`(provider, league_id, season_id, team_code, source_name_key[, jersey])`.
 
-Common names
+- `same_as`: the scope is the same person as the ARC player who holds a target
+  scope (described the same way, never by ARC player_id);
+- `new_player`: the scope is its own person.
 
-Missing metadata
-
-Conflicting provider information
-
-Uncertain transfers
+Overrides are stored in `data/identity_overrides.json` (canonical, in git) and
+loaded into `identity_overrides`. They survive a full rebuild. An override
+never applies to another team or season, and it never bypasses the
+one-person-per-game rule. Tools must not edit players, aliases or provider IDs
+directly. The importer applies overrides through the resolver bridge.
 
 Manual Review is preferred over incorrect automatic identity assignment.
 
@@ -558,3 +557,64 @@ Creating an unnecessary new player is preferable to incorrectly merging two diff
 Incorrect merges permanently damage identity integrity.
 
 False positives are therefore considered more serious than false negatives.
+
+# 16. Resolution policy (decision 2026-11-29)
+
+Evidence, strongest first:
+
+1. Identity override for the occurrence scope (§14).
+2. A source/provider player ID already linked to an ARC player (name must
+   agree, no same-team/season jersey contradiction).
+3. A LiveStats headshot key (`player_external_ids.provider = 'livestats_photo'`,
+   the 32-hex asset hash in `photoT`/`photoS`) already linked, when the names
+   agree. A photo is positive evidence only: a different or missing photo
+   proves nothing. A photo linked to a differently named player is ignored,
+   never merged or reviewed.
+4. Same ARC team + season + jersey in promoted history.
+5. **Unique full-name rule:** the occurrence has a full first + last source
+   name (not initials). Exactly one ARC candidate's full name matches it
+   strongly (>= 0.90, so a recorded middle name still matches), and no other
+   candidate has a plausible full-name score. This links players across
+   teams, seasons and jersey changes. Measured on all 1131 EstLatBL games:
+   5 manual decisions instead of 84, and no suspicious merge was found. A
+   league can opt into the stricter variant
+   (`identity_require_cross_season_signal: true` in `config/leagues.json`),
+   which additionally requires the same ARC team (any season) or the same
+   jersey in an earlier appearance.
+6. Provider roster evidence (Basket.ee first for EstLatBL, then API-Sports): a
+   unique jersey match or a mapped provider ID. Provider uncertainty (no
+   confirming jersey, an ambiguous roster, a stale API-Sports jersey,
+   providers disagreeing with each other) never blocks: it does not override
+   confirmed local evidence, and with no plausible ARC candidate the
+   occurrence becomes a new player with no provider ID linked. A provider
+   that contradicts an existing ARC identity (an ID already linked elsewhere,
+   a known ID with a conflicting jersey, provider vs. local evidence) sends
+   the occurrence to review.
+
+Name rules:
+
+- Clearly different full given names with the same surname (score 0.50, e.g.
+  "Kardo Kilk" / "Karmo Kilk") are different people. They neither match nor
+  block creating the new person. The exception is when the candidate already
+  wore this jersey for this team and season, which suggests a spelling
+  variant and goes to review.
+- An abbreviated alias ("K. Kilk") scores at most like an initial match
+  (0.80). It is a search aid, not evidence.
+- Aliases are learned only after a candidate was confirmed by evidence.
+
+Game invariant: one ARC player at most once per game (both rosters). If two
+occurrences resolve to the same player, both go to review (`duplicate_in_game`).
+This is enforced in the bridge and by a unique index on
+`player_games(game_id, player_id)`.
+
+Every review carries a machine-readable `reason_code`. Tools must use it and
+never parse messages.
+
+## Generational suffixes
+
+`Jr.`, `Sr.`, `II`, `III`, `IV`, and `V` are identity context, not surname
+tokens. Candidate discovery excludes them from surname lookup. Explicitly
+conflicting suffixes are not a match; a suffix present on only one side caps
+name confidence below the automatic-match threshold and requires independent
+identity evidence. The canonical display name retains the suffix, while the
+structured `last_name` field excludes it.

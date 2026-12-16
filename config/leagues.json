@@ -1,0 +1,172 @@
+{
+  "description": "ARC competition registry. One entry per competition. league_id is ARC's internal integer; league_key is the source/provider key and the prefix of ARC game_ids (<league_key>_<provider_game_id>). See docs/ADDING_A_LEAGUE.md. identity_require_cross_season_signal: true makes cross-team/season full-name matches also require a signal (same ARC team or same jersey before); default false (unique full name suffices). timezone: IANA zone of the league's game days (used to turn LiveStats Last-Modified into game_date).",
+  "leagues": [
+    {
+      "league_id": 1,
+      "league_key": "estlatbl",
+      "name": "Estonian-Latvian Basketball League",
+      "country": "Estonia/Latvia",
+      "region": "Northern Europe",
+      "game_source": "fiba_livestats",
+      "collector": "scripts/import/collect_estlatbl_seasons.mjs",
+      "identity_providers": [
+        "basket",
+        "api_sports"
+      ],
+      "seasons": [
+        20212022,
+        20222023,
+        20232024,
+        20242025,
+        20252026,
+        20262027
+      ],
+      "identity_require_cross_season_signal": false,
+      "timezone": "Europe/Tallinn"
+    },
+    {
+      "league_id": 2,
+      "league_key": "bnxt",
+      "name": "BNXT League",
+      "country": "Belgium/Netherlands",
+      "region": "Western Europe",
+      "game_source": "fiba_livestats",
+      "collector": "scripts/import/collect_bnxt_seasons.mjs",
+      "identity_providers": [
+        "api_sports"
+      ],
+      "seasons": [
+        20212022,
+        20222023,
+        20232024,
+        20242025,
+        20252026,
+        20262027
+      ],
+      "identity_require_cross_season_signal": false,
+      "timezone": "Europe/Brussels",
+      "collector_seasons": [
+        20262027
+      ],
+      "history_collector": "scripts/import/collect_livestats_seasons.mjs"
+    },
+    {
+      "league_id": 3,
+      "league_key": "plk",
+      "name": "PGE Polska Liga Koszykówki",
+      "country": "Poland",
+      "region": "Central Europe",
+      "game_source": "fiba_livestats",
+      "collector": "scripts/import/collect_plk_seasons.mjs",
+      "identity_providers": [
+        "api_sports"
+      ],
+      "seasons": [
+        20212022,
+        20222023,
+        20232024,
+        20242025,
+        20252026,
+        20262027
+      ],
+      "identity_require_cross_season_signal": false,
+      "timezone": "Europe/Warsaw",
+      "collector_seasons": [
+        20262027
+      ],
+      "history_collector": "scripts/import/collect_livestats_seasons.mjs"
+    },
+    {
+      "league_id": 4,
+      "league_key": "rou",
+      "name": "Liga Națională de Baschet Masculin",
+      "country": "Romania",
+      "region": "Southeast Europe",
+      "game_source": "fiba_livestats",
+      "collector": "scripts/import/collect_livestats_seasons.mjs",
+      "identity_providers": [
+        "api_sports"
+      ],
+      "seasons": [
+        20212022,
+        20222023,
+        20232024,
+        20242025,
+        20252026,
+        20262027
+      ],
+      "identity_require_cross_season_signal": false,
+      "timezone": "Europe/Bucharest",
+      "collector_seasons": [],
+      "history_collector": "scripts/import/collect_livestats_seasons.mjs"
+    },
+    {
+      "league_id": 5,
+      "league_key": "svk",
+      "name": "Slovak Basketball League (Extraliga)",
+      "country": "Slovakia",
+      "region": "Central Europe",
+      "game_source": "fiba_livestats",
+      "collector": "scripts/import/collect_livestats_seasons.mjs",
+      "identity_providers": [
+        "api_sports"
+      ],
+      "seasons": [
+        20212022,
+        20222023,
+        20232024,
+        20242025,
+        20252026,
+        20262027
+      ],
+      "identity_require_cross_season_signal": false,
+      "timezone": "Europe/Bratislava",
+      "collector_seasons": [],
+      "history_collector": "scripts/import/collect_livestats_seasons.mjs"
+    },
+    {
+      "league_id": 6,
+      "league_key": "fin",
+      "name": "Korisliiga (Finland)",
+      "country": "Finland",
+      "region": "Nordic",
+      "game_source": "fiba_livestats",
+      "collector": "scripts/import/collect_livestats_seasons.mjs",
+      "identity_providers": [
+        "api_sports"
+      ],
+      "seasons": [
+        20212022,
+        20222023,
+        20232024,
+        20242025,
+        20252026
+      ],
+      "identity_require_cross_season_signal": false,
+      "timezone": "Europe/Helsinki",
+      "collector_seasons": [],
+      "history_collector": "scripts/import/collect_livestats_seasons.mjs"
+    },
+    {
+      "league_id": 7,
+      "league_key": "lkl",
+      "name": "Lithuanian Basketball League (LKL)",
+      "country": "Lithuania",
+      "region": "Baltic",
+      "game_source": "fiba_livestats",
+      "collector": "scripts/import/collect_livestats_seasons.mjs",
+      "identity_providers": [
+        "api_sports"
+      ],
+      "seasons": [
+        20242025,
+        20252026,
+        20262027
+      ],
+      "identity_require_cross_season_signal": false,
+      "timezone": "Europe/Vilnius",
+      "collector_seasons": [],
+      "history_collector": "scripts/import/collect_livestats_seasons.mjs"
+    }
+  ]
+}

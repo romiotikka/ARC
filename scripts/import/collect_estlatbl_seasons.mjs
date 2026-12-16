@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -13,6 +14,7 @@ const LEAGUE_KEY = "estlatbl";
 const LEAGUE_ID = 1;
 
 const DEFAULT_SEASONS = [
+  { setSid: 2027, seasonId: 20262027, label: "2026-27", startYear: 2026, endYear: 2027 },
   { setSid: 2026, seasonId: 20252026, label: "2025-26", startYear: 2025, endYear: 2026 },
   { setSid: 2025, seasonId: 20242025, label: "2024-25", startYear: 2024, endYear: 2025 },
   { setSid: 2024, seasonId: 20232024, label: "2023-24", startYear: 2023, endYear: 2024 },
@@ -40,6 +42,12 @@ function parseArgs(argv) {
       args.recent = true;
     } else if (arg === "--recent-count") {
       args.recentCount = Number(argv[index + 1]);
+      index += 1;
+    } else if (arg === "--source") {
+      args.source = argv[index + 1];
+      index += 1;
+    } else if (arg === "--html-dir") {
+      args.htmlDir = argv[index + 1];
       index += 1;
     }
   }
@@ -70,7 +78,62 @@ async function fetchText(url) {
 }
 
 function parseMatchId(html) {
-  return html.match(/matchId=(\d+)/)?.[1] ?? null;
+  // estlatbl.com live-stats page embeds ?matchId=<id>; basket.ee game page links
+  // http://www.fibalivestats.com/u/<ORG>/<id>/index_et_EE.html
+  return html.match(/matchId=(\d+)/)?.[1]
+    ?? html.match(/fibalivestats\.com\/u\/[A-Za-z0-9]+\/(\d+)\//)?.[1]
+    ?? null;
+}
+
+// basket.ee serves the same Basket CMS results tables and game pages as
+// estlatbl.com, without the Cloudflare browser check. chid=g23 is the
+// Estonian-Latvian League; sid is the same season number as setSid.
+const BASKET_EE = "https://www.basket.ee/et/ajakava-ja-tulemused";
+const BASKET_EE_COMPETITION = "g23";
+const BASKET_EE_MAX_PAGES = 20;
+
+async function loadBasketEeSeason(season) {
+  const merged = { records: [], notPlayedRecords: [], issues: [], discovered: 0, flaggedRows: 0 };
+  const seen = new Set();
+  for (const action of ["results", "schedule"]) {
+    for (let page = 0; page < BASKET_EE_MAX_PAGES; page += 1) {
+      const url = `${BASKET_EE}?action=${action}&sid=${season.setSid}&chid=${BASKET_EE_COMPETITION}&page=${page}`;
+      const html = await fetchText(url);
+      assertNotBrowserCheck(html, url);
+      let parsed;
+      try {
+        parsed = parseEstlatblResultsPage(html);
+      } catch {
+        break; // no table: past the last page
+      }
+      let added = 0;
+      let foreign = 0;
+      for (const key of ["records", "notPlayedRecords"]) {
+        for (const record of parsed[key]) {
+          if (seen.has(record.providerGameId)) continue;
+          seen.add(record.providerGameId);
+          if (!String(record.providerGameId).startsWith(`${season.setSid}212`)) {
+            foreign += 1;
+            continue;
+          }
+          merged[key].push(record);
+          added += 1;
+        }
+      }
+      if (foreign > 0 && added === 0 && page === 0) {
+        // basket.ee lists only the current season; it ignores sid for past ones.
+        console.warn(`season ${season.label}: basket.ee returned ${foreign} games of another season (sid=${season.setSid} not served); nothing to collect`);
+        break;
+      }
+      if (foreign > 0) console.warn(`season ${season.label}: ignored ${foreign} non-EstLatBL game id(s) on ${action} page ${page}`);
+      merged.issues.push(...parsed.issues);
+      merged.discovered += parsed.discovered;
+      merged.flaggedRows += parsed.flaggedRows;
+      if (added === 0) break;
+      await sleep(200);
+    }
+  }
+  return merged;
 }
 
 function upsertLeague(database) {
@@ -177,10 +240,42 @@ function upsertGameMapping(database, season, providerGameId, matchId, status = "
     .run(LEAGUE_ID, season.seasonId, String(providerGameId), jsonUrl, String(matchId));
 }
 
-async function collectSeason(database, season) {
+// estlatbl.com sits behind a Cloudflare Turnstile browser check, so a script
+// gets the check page instead of the results. With --html-dir the results
+// pages are read from files saved in a browser (Ctrl+S), named
+// tulemused_<setSid>.html, e.g. tulemused_2026.html for 2025-26.
+function readSavedResultsPage(htmlDir, season) {
+  const path = join(htmlDir, `tulemused_${season.setSid}.html`);
+  if (!existsSync(path)) return null;
+  return readFileSync(path, "utf8");
+}
+
+function assertNotBrowserCheck(html, source) {
+  if (/challenges\.cloudflare\.com\/turnstile|<title>\s*Turvakontroll/i.test(html)) {
+    throw new Error(
+      `${source} returned the estlatbl.com browser check (Cloudflare Turnstile), not the results page. ` +
+      "Open the results page in a browser, save it with Ctrl+S as tulemused_<setSid>.html and run with --html-dir <folder>.",
+    );
+  }
+}
+
+async function collectSeason(database, season, options = {}) {
   const seasonUrl = `https://www.estlatbl.com/et/tulemused?setSid=${season.setSid}`;
-  const html = await fetchText(seasonUrl);
-  const { records, issues, discovered, flaggedRows, notPlayedRecords = [] } = parseEstlatblResultsPage(html);
+  let html;
+  if (options.htmlDir) {
+    html = readSavedResultsPage(options.htmlDir, season);
+    if (html === null) {
+      console.warn(`skip season=${season.label}: no saved page tulemused_${season.setSid}.html in ${options.htmlDir}`);
+      return null;
+    }
+    assertNotBrowserCheck(html, `tulemused_${season.setSid}.html`);
+  } else if (options.source === "estlatbl") {
+    html = await fetchText(seasonUrl);
+    assertNotBrowserCheck(html, seasonUrl);
+  }
+  const { records, issues, discovered, flaggedRows, notPlayedRecords = [] } = html !== undefined
+    ? parseEstlatblResultsPage(html)
+    : await loadBasketEeSeason(season);
 
   let matched = 0;
   let missing = 0;
@@ -231,8 +326,17 @@ async function collectSeason(database, season) {
     }
 
     let matchId = existingMapping.status === "matched" ? existingMapping.matchId : null;
+    if (!matchId && options.htmlDir) {
+      // Saved pages only: the per-game live-stats page is behind the same check.
+      missing += 1;
+      skipped += 1;
+      console.warn(`skip ${arcGameId}: not mapped to LiveStats yet (live-stats lookup needs the site)`);
+      continue;
+    }
     if (!matchId) {
-      const liveStatsUrl = `https://www.estlatbl.com/et/tulemused/${gameId}/live-stats`;
+      const liveStatsUrl = options.source === "estlatbl"
+        ? `https://www.estlatbl.com/et/tulemused/${gameId}/live-stats`
+        : `${BASKET_EE}?gid=${gameId}`;
       try {
         const liveStatsHtml = await fetchText(liveStatsUrl);
         matchId = parseMatchId(liveStatsHtml);
@@ -243,6 +347,13 @@ async function collectSeason(database, season) {
         console.error(`error ${arcGameId}: live_stats_lookup_failed: ${error.message}`);
         continue;
       }
+    }
+
+    if (!result.completed && !matchId) {
+      // Future game: the LiveStats link appears on the game page closer to tip-off.
+      skipped += 1;
+      scheduled += 1;
+      continue;
     }
 
     if (!result.completed) {
@@ -370,8 +481,9 @@ try {
     database.exec("BEGIN;");
 
     try {
-      const result = await collectSeason(database, season);
+      const result = await collectSeason(database, season, { htmlDir: args.htmlDir, source: args.source ?? "basket" });
       database.exec("COMMIT;");
+      if (result === null) continue;
       for (const key of Object.keys(totals)) totals[key] += result[key];
       console.log(
         `${result.season}: discovered_games=${result.resultRecords}, mappings=${result.matched}, ` +

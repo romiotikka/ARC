@@ -11,6 +11,15 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
 
+// The importer exits 1 when any game fails; these tests assert on the
+// recorded failure state, so a non-zero exit is expected for some runs.
+function runImporter(command, args, options) {
+  const result = spawnSync(command, args, { ...options, encoding: "utf8" });
+  if (result.error) throw result.error;
+  if (process.env.ARC_TEST_DEBUG) console.error(result.stdout, result.stderr);
+  return result.stdout;
+}
+
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const tempDir = mkdtempSync(join(root, ".tmp-import-"));
 const databasePath = join(tempDir, "arc.db");
@@ -39,7 +48,7 @@ try {
   ).run("game-1", 1, 20252026, "1", "1", jsonUrl);
   database.close();
 
-  execFileSync(process.execPath, [join(root, "scripts", "import", "import_livestats_games.mjs"), "--all"], {
+  runImporter(process.execPath, [join(root, "scripts", "import", "import_livestats_games.mjs"), "--all"], {
     env: {
       ...process.env,
       ARC_DATABASE_PATH: databasePath,
@@ -84,7 +93,7 @@ try {
     "INSERT INTO source_livestats_games (game_id, league_id, season_id, provider_game_id, match_id, json_url) VALUES (?, ?, ?, ?, ?, ?)",
   ).run("game-source-order", 1, 20252026, "source-order", "source-order", `data:application/json,${encodeURIComponent(JSON.stringify(orderingPayload))}`);
   orderingSetup.close();
-  execFileSync(process.execPath, [join(root, "scripts", "import", "import_livestats_games.mjs"), "--match-id", "source-order"], {
+  runImporter(process.execPath, [join(root, "scripts", "import", "import_livestats_games.mjs"), "--match-id", "source-order"], {
     env: {
       ...process.env,
       ARC_DATABASE_PATH: databasePath,
@@ -136,8 +145,8 @@ try {
     },
     encoding: "utf8",
   });
-  assert.equal(duplicateImport.status, 0, `${duplicateImport.stdout}\n${duplicateImport.stderr}`);
-  assert.match(duplicateImport.stdout, /succeeded=0, failed=1/);
+  assert.equal(duplicateImport.status, 1, `${duplicateImport.stdout}\n${duplicateImport.stderr}`);
+  assert.match(duplicateImport.stdout, /succeeded=0, review=0, failed=1/);
   const duplicateResult = new DatabaseSync(databasePath, { readOnly: true });
   assert.equal(duplicateResult.prepare("SELECT COUNT(*) AS count FROM events WHERE game_id = ?").get("game-duplicate-action").count, 0);
   assert.match(
@@ -165,7 +174,7 @@ try {
     "INSERT INTO source_livestats_games (game_id, league_id, season_id, provider_game_id, match_id, json_url) VALUES (?, ?, ?, ?, ?, ?)",
   ).run("game-unicode", 1, 20252026, "unicode-game", "unicode-1", `data:application/json,${encodeURIComponent(JSON.stringify(unicodePayload))}`);
   unicodeDatabase.close();
-  execFileSync(process.execPath, [join(root, "scripts", "import", "import_livestats_games.mjs"), "--match-id", "unicode-1"], {
+  runImporter(process.execPath, [join(root, "scripts", "import", "import_livestats_games.mjs"), "--match-id", "unicode-1"], {
     env: { ...process.env, ARC_DATABASE_PATH: databasePath, ARC_IDENTITY_PROVIDERS: "", ARC_API_SPORTS_MAPPINGS: "" },
     stdio: "pipe",
   });
@@ -212,7 +221,7 @@ try {
     encoding: "utf8",
   });
   assert.equal(failedImport.status, 0, `${failedImport.stdout}\n${failedImport.stderr}`);
-  assert.match(failedImport.stdout, /succeeded=0, failed=1/);
+  assert.match(failedImport.stdout, /succeeded=0, review=1, failed=0/);
   const atomicResult = new DatabaseSync(databasePath, { readOnly: true });
   const failure = atomicResult.prepare("SELECT context_json FROM failed_imports WHERE game_id = ?").get("game-review-atomic");
   assert.ok(failure);
@@ -224,7 +233,7 @@ try {
   assert.equal(atomicResult.prepare("SELECT COUNT(*) AS count FROM player_games WHERE game_id = ?").get("game-review-atomic").count, 0);
   assert.equal(atomicResult.prepare("SELECT COUNT(*) AS count FROM events WHERE game_id = ?").get("game-review-atomic").count, 0);
   assert.equal(atomicResult.prepare("SELECT COUNT(*) AS count FROM player_games WHERE game_id = ?").get("game-1").count, 0);
-  assert.equal(atomicResult.prepare("SELECT status FROM games WHERE game_id = ?").get("game-review-atomic").status, "boxscore_import_failed");
+  assert.equal(atomicResult.prepare("SELECT status FROM games WHERE game_id = ?").get("game-review-atomic").status, "identity_review_required");
   assert.equal(atomicResult.prepare("PRAGMA foreign_key_check").all().length, 0);
   atomicResult.close();
 
@@ -248,14 +257,20 @@ try {
     env: { ...process.env, ARC_DATABASE_PATH: databasePath, ARC_IDENTITY_PROVIDERS: "", ARC_API_SPORTS_MAPPINGS: "" },
     encoding: "utf8",
   });
-  assert.equal(collisionImport.status, 0);
-  assert.match(collisionImport.stdout, /succeeded=0, failed=1/);
+  // Policy 2026-11-29: distinct full names on the same team are two people.
+  // They are created as two identities (no review); this roster has no
+  // starters, so the reconstructed lineup fails and the game is not promoted.
+  assert.equal(collisionImport.status, 1, `${collisionImport.stdout}\n${collisionImport.stderr}`);
+  assert.match(collisionImport.stdout, /succeeded=0, review=0, failed=1/);
   const collisionResult = new DatabaseSync(databasePath, { readOnly: true });
-  const collisionFailure = collisionResult.prepare("SELECT context_json FROM failed_imports WHERE game_id = ?").get("game-kitsing-collision");
-  const collisionReviews = JSON.parse(collisionFailure.context_json).identity_reviews;
-  assert.ok(collisionReviews.length >= 1);
-  assert.equal(collisionReviews[0].reason.includes("Multiple roster players share the same source name"), false);
-  assert.equal(collisionReviews[0].raw_name, "K. Kitsing");
+  const collisionCandidate = collisionResult.prepare(
+    "SELECT status, candidate_json FROM source_import_analytical_candidates WHERE game_id = ? ORDER BY candidate_id DESC LIMIT 1",
+  ).get("game-kitsing-collision");
+  assert.equal(collisionCandidate.status, "reconstruction_failed");
+  const collisionRows = JSON.parse(collisionCandidate.candidate_json).projection.player_games;
+  assert.equal(collisionRows.length, 2);
+  assert.equal(new Set(collisionRows.map((row) => row.player_id)).size, 2);
+  assert.ok(collisionRows.every((row) => row.player_id !== null));
   assert.equal(collisionResult.prepare("SELECT COUNT(*) AS count FROM player_games WHERE game_id = ?").get("game-kitsing-collision").count, 0);
   assert.equal(collisionResult.prepare("PRAGMA foreign_key_check").all().length, 0);
   collisionResult.close();
@@ -281,7 +296,7 @@ try {
     encoding: "utf8",
   });
   assert.equal(ambiguousImport.status, 0);
-  assert.match(ambiguousImport.stdout, /succeeded=0, failed=1/);
+  assert.match(ambiguousImport.stdout, /succeeded=0, review=1, failed=0/);
   const ambiguousResult = new DatabaseSync(databasePath, { readOnly: true });
   const ambiguousFailure = ambiguousResult.prepare("SELECT context_json FROM failed_imports WHERE game_id = ?").get("game-kitsing-ambiguous");
   const ambiguousReviews = JSON.parse(ambiguousFailure.context_json).identity_reviews;
@@ -299,21 +314,25 @@ try {
   occurrenceSetup.prepare("INSERT INTO player_aliases (player_id,alias_name,source) VALUES (?,?,?)").run(216,"A. Lippasaar","test");
   occurrenceSetup.prepare("INSERT INTO player_external_ids (player_id,provider,external_player_id) VALUES (?,?,?)").run(125,"fiba_livestats","live-125");
   occurrenceSetup.prepare("INSERT INTO player_external_ids (player_id,provider,external_player_id) VALUES (?,?,?)").run(216,"fiba_livestats","live-216");
+  // Keep Unicode identities in the database so the Node/Python identity-state
+  // hash comparison exercises locale-independent row ordering.
+  occurrenceSetup.prepare("INSERT INTO players (player_id,canonical_name,identity_status) VALUES (?,?,?)").run(300,"Martin Jurtom","verified");
+  occurrenceSetup.prepare("INSERT INTO players (player_id,canonical_name,identity_status) VALUES (?,?,?)").run(301,"Märt Rosenthal","verified");
   occurrenceSetup.prepare("INSERT INTO games (game_id,league_id,season_id,status) VALUES (?,?,?,?)").run("game-lippasaar-occurrences",1,20252026,"pending");
   const occurrencePayload = {
     tm: {
       "1": { name: "Home", score: 0, pl: {
-        "1": { name: "A. Lippasaar", firstName: "Arvan-Johhannes", familyName: "Lippasaar", playerId: "live-125", pno: "1", shirtNumber: "13", starter: 0 },
-        roster216: { name: "A. Lippasaar", firstName: "Arden-Joosep", familyName: "Lippasaar", playerId: "1", pno: "pno-216", shirtNumber: "1", starter: 0 },
+        "125": { name: "A. Lippasaar", firstName: "Arvan-Johhannes", familyName: "Lippasaar", playerId: "live-125", shirtNumber: "13", starter: 0 },
+        "216": { name: "A. Lippasaar", firstName: "Arden-Joosep", familyName: "Lippasaar", playerId: "live-216", shirtNumber: "1", starter: 0 },
       } },
       "2": { name: "Away", score: 0, pl: {} },
     },
     pbp: [
-      { actionNumber: 1, period: 1, clock: "08:00:00", tno: "1", player: "A. Lippasaar", playerId: "1", pno: "pno-216", shirtNumber: "1", actionType: "substitution", subType: "in", success: 1 },
-      { actionNumber: 2, period: 1, clock: "07:00:00", tno: "1", player: "A. Lippasaar", playerId: "live-125", pno: "pno-125", shirtNumber: "13", actionType: "substitution", subType: "in", success: 1 },
-      { actionNumber: 3, period: 1, clock: "06:00:00", tno: "1", player: "A. Lippasaar", playerId: "live-125", pno: "pno-125", shirtNumber: "1", actionType: "substitution", subType: "in", success: 1 },
-      { actionNumber: 4, period: 1, clock: "05:00:00", tno: "1", player: "A. Lippasaar", playerId: "1", pno: "1", shirtNumber: "1", actionType: "substitution", subType: "in", success: 1 },
-      { actionNumber: 5, period: 1, clock: "04:00:00", tno: "1", player: "A. Lippasaar", playerId: "live-125", shirtNumber: "13", secondaryPlayer: "A. Lippasaar", secondaryPlayerId: "1", secondaryShirtNumber: "1", actionType: "foul", success: 1 },
+      { actionNumber: 1, period: 1, clock: "08:00:00", tno: "1", player: "A. Lippasaar", pno: "216", shirtNumber: "1", actionType: "substitution", subType: "in", success: 1 },
+      { actionNumber: 2, period: 1, clock: "07:00:00", tno: "1", player: "A. Lippasaar", playerId: "live-125", shirtNumber: "13", actionType: "substitution", subType: "in", success: 1 },
+      { actionNumber: 3, period: 1, clock: "06:00:00", tno: "1", player: "A. Lippasaar", playerId: "live-125", shirtNumber: "1", actionType: "substitution", subType: "in", success: 1 },
+      { actionNumber: 4, period: 1, clock: "05:00:00", tno: "1", player: "A. Lippasaar", pno: "216", shirtNumber: "1", actionType: "substitution", subType: "in", success: 1 },
+      { actionNumber: 5, period: 1, clock: "04:00:00", tno: "1", player: "A. Lippasaar", playerId: "live-125", shirtNumber: "13", secondaryPlayer: "A. Lippasaar", secondaryPno: "216", secondaryShirtNumber: "1", actionType: "foul", success: 1 },
     ],
   };
   occurrenceSetup.prepare(
@@ -324,9 +343,11 @@ try {
     env: { ...process.env, ARC_DATABASE_PATH: databasePath, ARC_IDENTITY_PROVIDERS: "", ARC_API_SPORTS_MAPPINGS: "" },
     encoding: "utf8",
   });
-  assert.equal(occurrenceImport.status, 0, `${occurrenceImport.stdout}\n${occurrenceImport.stderr}`);
+  assert.equal(occurrenceImport.status, 1, `${occurrenceImport.stdout}\n${occurrenceImport.stderr}`);
   const occurrenceResult = new DatabaseSync(databasePath, { readOnly: true });
-  const occurrenceProjection = JSON.parse(occurrenceResult.prepare("SELECT candidate_json FROM source_import_analytical_candidates WHERE game_id=?").get("game-lippasaar-occurrences").candidate_json).projection;
+  const occurrenceCandidate = occurrenceResult.prepare("SELECT status,error_message,candidate_json FROM source_import_analytical_candidates WHERE game_id=? ORDER BY candidate_id DESC LIMIT 1").get("game-lippasaar-occurrences");
+  assert.notEqual(occurrenceCandidate.error_message, "Identity tables changed after candidate resolution; stage a fresh candidate before promotion");
+  const occurrenceProjection = JSON.parse(occurrenceCandidate.candidate_json).projection;
   const occurrenceEvents = occurrenceProjection.events.sort((a,b) => a.action_number - b.action_number);
   const playerByJersey = new Map(occurrenceProjection.player_games.map((row) => [row.shirt_number, row.player_id]));
   assert.equal(occurrenceEvents[0].player_id, 216);
@@ -337,19 +358,20 @@ try {
   assert.equal(occurrenceEvents[4].event_secondary_player_id, 216);
   assert.equal(playerByJersey.get("1"), 216);
   assert.equal(playerByJersey.get("13"), 125);
-  for (const [index, expected] of [[0, { playerId: "1", pno: "pno-216", shirtNumber: "1", player: "A. Lippasaar", tno: "1" }], [1, { playerId: "live-125", pno: "pno-125", shirtNumber: "13", player: "A. Lippasaar", tno: "1" }]]) {
+  for (const [index, expected] of [[0, { pno: "216", shirtNumber: "1", player: "A. Lippasaar", tno: "1" }], [1, { playerId: "live-125", shirtNumber: "13", player: "A. Lippasaar", tno: "1" }]]) {
     const metadata = JSON.parse(occurrenceEvents[index].metadata_json);
     for (const [field, value] of Object.entries(expected)) assert.equal(metadata[field], value);
-    assert.deepEqual(metadata.arcIdentityResolution, { primary: "resolved", secondary: "not_applicable" });
+    // A clean identity resolution is not stored; only problems are.
+    assert.equal(metadata.arcIdentityResolution, undefined);
   }
   const conflictingMetadata = JSON.parse(occurrenceEvents[2].metadata_json);
   assert.equal(conflictingMetadata.playerId, "live-125");
   assert.equal(conflictingMetadata.shirtNumber, "1");
   assert.deepEqual(conflictingMetadata.arcIdentityResolution, { primary: "conflict", secondary: "not_applicable" });
   const collisionMetadata = JSON.parse(occurrenceEvents[3].metadata_json);
-  assert.deepEqual(collisionMetadata.arcIdentityResolution, { primary: "resolved", secondary: "not_applicable" });
+  assert.equal(collisionMetadata.arcIdentityResolution, undefined);
   const independentSecondaryMetadata = JSON.parse(occurrenceEvents[4].metadata_json);
-  assert.deepEqual(independentSecondaryMetadata.arcIdentityResolution, { primary: "resolved", secondary: "resolved" });
+  assert.equal(independentSecondaryMetadata.arcIdentityResolution, undefined);
   occurrenceResult.close();
 
   const endToEndSetup = new DatabaseSync(databasePath);
@@ -372,8 +394,8 @@ try {
     shirtNumber: String(index + 21),
     starter: 1,
   }));
-  const lippasaar125 = { name: "A. Lippasaar", firstName: "Arvan-Johhannes", familyName: "Lippasaar", playerId: "live-125", pno: "pno-125", shirtNumber: "13", starter: 0 };
-  const lippasaar216 = { name: "A. Lippasaar", firstName: "Arden-Joosep", familyName: "Lippasaar", playerId: "live-216", pno: "pno-216", shirtNumber: "1", starter: 0 };
+  const lippasaar125 = { name: "A. Lippasaar", firstName: "Arvan-Johhannes", familyName: "Lippasaar", playerId: "live-125", shirtNumber: "13", starter: 0 };
+  const lippasaar216 = { name: "A. Lippasaar", firstName: "Arden-Joosep", familyName: "Lippasaar", playerId: "live-216", shirtNumber: "1", starter: 0 };
   const endToEndPayload = {
     tm: {
       "1": { name: "E2E Home", score: 7, tot_sPoints: 7, tot_sFieldGoalsMade: 3, tot_sFieldGoalsAttempted: 5,
@@ -422,7 +444,7 @@ try {
   try {
     const lippasaarEventIds = endToEndResult.prepare("SELECT action_number,player_id,metadata_json FROM events WHERE game_id=? AND action_number BETWEEN 3 AND 6 ORDER BY action_number").all("game-lippasaar-e2e");
     assert.deepEqual(lippasaarEventIds.map((row) => row.player_id), [216,216,125,125]);
-    assert.ok(lippasaarEventIds.every((row) => JSON.parse(row.metadata_json).arcIdentityResolution.primary === "resolved"));
+    assert.ok(lippasaarEventIds.every((row) => JSON.parse(row.metadata_json).arcIdentityResolution === undefined));
     assert.ok(
       endToEndResult.prepare("SELECT COUNT(*) AS count FROM lineup_segments WHERE game_id=?").get("game-lippasaar-e2e").count > 0,
       `${JSON.stringify(endToEndResult.prepare("SELECT error_type,error_message FROM failed_imports WHERE game_id=?").all("game-lippasaar-e2e"))}\n${JSON.stringify(endToEndResult.prepare("SELECT player_id,player_name,shirt_number,starter FROM player_games WHERE game_id=?").all("game-lippasaar-e2e"))}\n${endToEndImport.stdout}\n${endToEndImport.stderr}`,
@@ -448,8 +470,8 @@ try {
       provider_player_id: row.provider_player_id, pno: row.pno,
       jersey_number: row.jersey_number, roster_entry_key: row.roster_entry_key,
     })), [
-      { provider_player_id: "live-216", pno: "pno-216", jersey_number: "1", roster_entry_key: "lippasaar216" },
-      { provider_player_id: "live-125", pno: "pno-125", jersey_number: "13", roster_entry_key: "lippasaar125" },
+      { provider_player_id: "live-216", pno: "lippasaar216", jersey_number: "1", roster_entry_key: "lippasaar216" },
+      { provider_player_id: "live-125", pno: "lippasaar125", jersey_number: "13", roster_entry_key: "lippasaar125" },
     ]);
     assert.equal(endToEndResult.prepare(`SELECT COUNT(*) AS count FROM identity_decisions id
       JOIN identity_decision_sets ds USING(decision_set_id) JOIN source_player_occurrences po
@@ -511,7 +533,7 @@ try {
     env: { ...process.env, ARC_DATABASE_PATH: databasePath, ARC_IDENTITY_PROVIDERS: "", ARC_PYTHON: process.env.ARC_PYTHON ?? "python", ARC_API_SPORTS_MAPPINGS: "" },
     encoding: "utf8",
   });
-  assert.equal(failedCandidateImport.status, 0, `${failedCandidateImport.stdout}\n${failedCandidateImport.stderr}`);
+  assert.equal(failedCandidateImport.status, 1, `${failedCandidateImport.stdout}\n${failedCandidateImport.stderr}`);
   const failedCandidateResult = new DatabaseSync(databasePath, { readOnly: true });
   try {
     const failedCandidateState = failedCandidateResult.prepare("SELECT status,error_message FROM source_import_analytical_candidates WHERE game_id=? ORDER BY candidate_id DESC LIMIT 1").get("game-lippasaar-e2e");
@@ -528,6 +550,11 @@ try {
   }
   const recoverySource = new DatabaseSync(databasePath);
   recoverySource.prepare("UPDATE source_livestats_games SET json_url=? WHERE game_id=?").run(`data:application/json,${encodeURIComponent(JSON.stringify(endToEndPayload))}`, "game-lippasaar-e2e");
+  // Regression (2026-12-15): analytics rows referencing the game's events made every re-import
+  // of an analysed game fail with a foreign-key error. They must be dropped (run_all rebuilds them).
+  const analysedEvent = recoverySource.prepare("SELECT event_id, action_number, team_id, period FROM events WHERE game_id=? AND team_id IS NOT NULL ORDER BY event_id LIMIT 1").get("game-lippasaar-e2e");
+  recoverySource.prepare(`INSERT INTO shot_tags (event_id, game_id, action_number, team_id, period, shot_type, made, points)
+    VALUES (?, ?, ?, ?, ?, '2pt', 1, 2)`).run(analysedEvent.event_id, "game-lippasaar-e2e", analysedEvent.action_number, analysedEvent.team_id, analysedEvent.period);
   recoverySource.close();
   const recoveryImport = spawnSync(process.execPath, [join(root, "scripts", "import", "import_livestats_games.mjs"), "--match-id", "lippasaar-e2e", "--recapture-source"], {
     env: { ...process.env, ARC_DATABASE_PATH: databasePath, ARC_IDENTITY_PROVIDERS: "", ARC_PYTHON: process.env.ARC_PYTHON ?? "python", ARC_API_SPORTS_MAPPINGS: "" },
@@ -538,6 +565,7 @@ try {
   assert.equal(recoveredState.prepare("SELECT status FROM source_import_analytical_candidates WHERE game_id=? ORDER BY candidate_id DESC LIMIT 1").get("game-lippasaar-e2e").status, "promoted");
   assert.notEqual(recoveredState.prepare("SELECT reconstruction_run_id FROM active_reconstructions WHERE game_id=?").get("game-lippasaar-e2e").reconstruction_run_id, previousState.reconstruction.reconstruction_run_id);
   assert.equal(recoveredState.prepare("SELECT COUNT(*) AS count FROM active_reconstructions WHERE game_id=?").get("game-lippasaar-e2e").count, 1);
+  assert.equal(recoveredState.prepare("SELECT COUNT(*) AS count FROM shot_tags WHERE game_id=?").get("game-lippasaar-e2e").count, 0);
   assert.equal(recoveredState.prepare("SELECT COUNT(*) AS count FROM event_relationships WHERE game_id=?").get("game-lippasaar-e2e").count, previousState.relationships);
   assert.deepEqual(recoveredState.prepare("SELECT player_id FROM events WHERE game_id=? AND action_number BETWEEN 3 AND 6 ORDER BY action_number").all("game-lippasaar-e2e").map((row) => row.player_id), [216,216,125,125]);
   recoveredState.close();
@@ -584,7 +612,7 @@ try {
     env: { ...process.env, ARC_DATABASE_PATH: databasePath, ARC_IDENTITY_PROVIDERS: "", ARC_PYTHON: process.env.ARC_PYTHON ?? "python", ARC_API_SPORTS_MAPPINGS: "" },
     encoding: "utf8",
   });
-  assert.equal(unresolvedImport.status, 0, `${unresolvedImport.stdout}\n${unresolvedImport.stderr}`);
+  assert.equal(unresolvedImport.status, 1, `${unresolvedImport.stdout}\n${unresolvedImport.stderr}`);
   const unresolvedResult = new DatabaseSync(databasePath, { readOnly: true });
   try {
     const unresolvedProjection = JSON.parse(unresolvedResult.prepare("SELECT candidate_json FROM source_import_analytical_candidates WHERE game_id=?").get("game-lippasaar-unresolved").candidate_json).projection;

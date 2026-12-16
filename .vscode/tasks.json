@@ -8,12 +8,36 @@
       "args": ["scripts/import/rebuild_estlatbl.mjs"],
       "options": { "cwd": "${workspaceFolder}" },
       "problemMatcher": [],
-      "presentation": {
-        "reveal": "always",
-        "panel": "dedicated",
-        "clear": false,
-        "focus": true
-      }
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": false, "focus": true }
+    },
+    {
+      "label": "ARC: 1. Build/refresh LiveStats id index (first run ~3h, resumable)",
+      "type": "process",
+      "command": "node",
+      "args": ["scripts/import/update_livestats_index.mjs"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": false }
+    },
+    {
+      "label": "ARC: 2. Collect BNXT + PLK games (all seasons)",
+      "type": "shell",
+      "command": "node scripts/import/collect_bnxt_seasons.mjs; node scripts/import/collect_plk_seasons.mjs; node scripts/import/collect_livestats_seasons.mjs --league bnxt; node scripts/import/collect_livestats_seasons.mjs --league plk",
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": false }
+    },
+    {
+      "label": "ARC: 3. Import pending LiveStats games",
+      "type": "process",
+      "command": "node",
+      "args": ["scripts/import/import_livestats_games.mjs"],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": { "ARC_PYTHON": "C:/Users/Kasutaja/AppData/Local/Python/pythoncore-3.14-64/python.exe" }
+      },
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": false }
     }
   ]
 }

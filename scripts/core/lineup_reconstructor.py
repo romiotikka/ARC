@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parents[2]
 DATABASE_PATH = ROOT_DIR / "data" / "arc2.db"
 FETCH_TIMEOUT_SECONDS = 30
-RECONSTRUCTION_ALGORITHM_VERSION = "lineup-reconstructor-phase2-v1"
+RECONSTRUCTION_ALGORITHM_VERSION = "lineup-reconstructor-phase2-v2"
 
 FAILURE_INVALID_SIZE = "INVALID_SIZE"
 FAILURE_DUPLICATE_PLAYER = "DUPLICATE_PLAYER"
@@ -90,6 +90,20 @@ def normalize_text(value: object) -> str | None:
 
     text = str(value).strip()
     return text if text else None
+
+
+def _decision_confirms_row(connection: sqlite3.Connection, row) -> bool:
+    """True when the row's identity decision resolved to the row's player_id."""
+    if len(row) < 5 or row[4] is None or row[0] is None:
+        return False
+    try:
+        found = connection.execute(
+            "SELECT arc_player_id FROM identity_decisions WHERE identity_decision_id = ? AND status = 'resolved'",
+            (row[4],),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return False
+    return found is not None and str(found[0]) == str(row[0])
 
 
 def normalize_player_key(value: object) -> str:
@@ -191,7 +205,7 @@ def resolve_substitution_occurrence(
     team_number = str(event.get("tno") or "")
     roster = team_roster.get(team_number) or {}
     game_teams = connection.execute(
-        "SELECT home_team_id, away_team_id FROM games WHERE game_id = ?",
+        "SELECT home_team_id, away_team_id, league_id, season_id FROM games WHERE game_id = ?",
         (game_id,),
     ).fetchone()
     if game_teams is None:
@@ -199,20 +213,9 @@ def resolve_substitution_occurrence(
     expected_team = normalize_text(game_teams[0 if team_number == "1" else 1]) if team_number in {"1", "2"} else None
     if expected_team is None or expected_team != str(team_id):
         raise LineupTransitionError(FAILURE_PLAYER_IDENTITY_CONFLICT, f"{FAILURE_PLAYER_IDENTITY_CONFLICT}: provider team number {team_number!r} does not map to game team {team_id}")
-    provider_team_id = normalize_text(roster.get("teamId") or roster.get("code"))
-    if provider_team_id:
-        mapped_team = connection.execute(
-            "SELECT team_id FROM team_external_ids WHERE provider = 'fiba_livestats' AND external_team_id = ?",
-            (provider_team_id,),
-        ).fetchone()
-        expected_external = connection.execute(
-            "SELECT external_team_id FROM team_external_ids WHERE provider = 'fiba_livestats' AND team_id = ?",
-            (team_id,),
-        ).fetchone()
-        if mapped_team is not None and str(mapped_team[0]) != str(team_id):
-            raise LineupTransitionError(FAILURE_PLAYER_IDENTITY_CONFLICT, f"{FAILURE_PLAYER_IDENTITY_CONFLICT}: provider team ID {provider_team_id!r} belongs to another ARC team")
-        if expected_external is not None and normalize_text(expected_external[0]) != provider_team_id:
-            raise LineupTransitionError(FAILURE_PLAYER_IDENTITY_CONFLICT, f"{FAILURE_PLAYER_IDENTITY_CONFLICT}: provider team ID disagrees with game team {team_id}")
+    # Team identity is resolved by the importer (config/teams.json, then the
+    # season-scoped LiveStats code). Codes are reused by other clubs, so they
+    # are not re-checked here; the importer verifies the two sides differ.
     players = roster.get("pl") or {}
     roster_items = list(players.items())
     provider_id = normalize_text(event.get("playerId"))
@@ -222,12 +225,15 @@ def resolve_substitution_occurrence(
 
     def roster_name_keys(player: dict) -> set[str]:
         values = [player.get("name"), player.get("scoreboardName")]
-        first = normalize_text(player.get("internationalFirstName") or player.get("firstName"))
-        last = normalize_text(player.get("internationalFamilyName") or player.get("familyName"))
-        if first and last:
-            values.append(f"{first} {last}")
-            values.append(f"{first[0]}. {last}")
-            values.append(f"{last} {first}")
+        # Both the international and the local name: a reused roster slot can
+        # leave one of them stale (see rosterNames in import_livestats_games.mjs).
+        for first_field, last_field in (("internationalFirstName", "internationalFamilyName"), ("firstName", "familyName")):
+            first = normalize_text(player.get(first_field))
+            last = normalize_text(player.get(last_field))
+            if first and last:
+                values.append(f"{first} {last}")
+                values.append(f"{first[0]}. {last}")
+                values.append(f"{last} {first}")
         for value in list(values):
             text = normalize_text(value)
             if text and "," in text:
@@ -271,7 +277,7 @@ def resolve_substitution_occurrence(
     roster_jersey = normalize_text(source_player.get("shirtNumber"))
     roster_provider_id = normalize_text(source_player.get("playerId"))
     game_players = connection.execute(
-        "SELECT player_id, player_name, provider_player_id, shirt_number FROM player_games WHERE game_id = ? AND team_id = ?",
+        "SELECT player_id, player_name, provider_player_id, shirt_number, identity_decision_id FROM player_games WHERE game_id = ? AND team_id = ?",
         (game_id, team_id),
     ).fetchall()
     rows = list(game_players)
@@ -286,14 +292,31 @@ def resolve_substitution_occurrence(
             raise LineupTransitionError(FAILURE_PLAYER_IDENTITY_CONFLICT, f"{FAILURE_PLAYER_IDENTITY_CONFLICT}: provider roster jersey disagrees with this game's ARC player mapping at action {event.get('actionNumber')}")
         rows = matched
     if resolved_name_keys:
-        def arc_name_keys(player_id: str) -> set[str]:
-            values = list(item[0] for item in connection.execute("SELECT canonical_name FROM players WHERE player_id = ?", (player_id,)))
+        def arc_name_keys(row) -> set[str]:
+            # The box-score name stored on this game's player_games row is the
+            # provider's own spelling of the occurrence that the identity
+            # decision (including a manual override) mapped to this ARC player.
+            # It is trusted only when that recorded decision still points at the
+            # row's player_id, so a corrupted mapping is still caught.
+            # Matching against it keeps a legitimate decision such as
+            # "D. Gosnell" -> "Niko Demetrius Gosnell" from looking like a
+            # contradiction just because ARC's canonical initials differ.
+            player_id = str(row[0])
+            values = []
+            if _decision_confirms_row(connection, row):
+                values.append(row[1])
+            values.extend(item[0] for item in connection.execute("SELECT canonical_name FROM players WHERE player_id = ?", (player_id,)))
             values.extend(item[0] for item in connection.execute("SELECT alias_name FROM player_aliases WHERE player_id = ?", (player_id,)))
-            return {normalize_player_key(value) for value in values if normalize_text(value)}
+            keys = {normalize_player_key(value) for value in values if normalize_text(value)}
+            for value in values:
+                parts = (normalize_text(value) or "").split()
+                if len(parts) >= 2 and len(parts[0].rstrip(".")) > 1:
+                    keys.add(normalize_player_key(f"{parts[0][0]}. {' '.join(parts[1:])}"))
+            return keys
         event_name_keys = {name_key} if name_key else set()
         name_ids = {
             str(row[0]) for row in rows
-            if set.intersection(resolved_name_keys | event_name_keys, arc_name_keys(str(row[0])))
+            if set.intersection(resolved_name_keys | event_name_keys, arc_name_keys(row))
         }
         if name_ids:
             rows = [row for row in rows if str(row[0]) in name_ids]
@@ -368,7 +391,15 @@ def load_game_row_by_id(
         JOIN source_livestats_games s ON s.game_id = g.game_id
         LEFT JOIN active_game_source_snapshots a ON a.game_id = g.game_id
         LEFT JOIN source_game_snapshots snap ON snap.snapshot_id = COALESCE(?, a.snapshot_id)
-        LEFT JOIN source_snapshot_normalizations n ON n.snapshot_id = snap.snapshot_id AND n.game_id = g.game_id
+        LEFT JOIN source_snapshot_normalizations n
+          ON n.normalization_id = CASE WHEN ? IS NOT NULL THEN (
+              SELECT candidate_normalization.normalization_id
+              FROM source_snapshot_normalizations candidate_normalization
+              WHERE candidate_normalization.snapshot_id = snap.snapshot_id
+                AND candidate_normalization.game_id = g.game_id
+              ORDER BY candidate_normalization.normalization_id DESC
+              LIMIT 1
+          ) ELSE a.normalization_id END
         LEFT JOIN active_identity_decision_sets ai ON ai.game_id = g.game_id AND ai.normalization_id = n.normalization_id
         LEFT JOIN identity_decision_sets d ON d.decision_set_id = CASE WHEN ? IS NOT NULL THEN (
             SELECT candidate.decision_set_id FROM identity_decision_sets candidate
@@ -378,7 +409,7 @@ def load_game_row_by_id(
         WHERE g.game_id = ?
         LIMIT 1
         """,
-        (source_snapshot_id, source_snapshot_id, game_id),
+        (source_snapshot_id, source_snapshot_id, source_snapshot_id, game_id),
     ).fetchone()
 
 
@@ -1252,6 +1283,149 @@ def apply_substitution_batch(
     if validate_size and len(before) != 5:
         raise fail(FAILURE_INVALID_SIZE, f"lineup before batch has {len(before)} players")
 
+    try:
+        return _apply_batch_strict(before, ordered_substitutions, fail, validate_size, allowed_players, team_label)
+    except LineupTransitionError as exc:
+        if not validate_size or exc.code not in {FAILURE_IN_PLAYER_ALREADY_PRESENT, FAILURE_OUT_PLAYER_NOT_PRESENT}:
+            raise
+        repaired = _repair_substitution_batch(before, ordered_substitutions, allowed_players)
+        if repaired is None:
+            raise
+        after, dropped = repaired
+        SUBSTITUTION_REPAIRS.append({
+            "game_id": game_id,
+            "team": team_label,
+            "period": period,
+            "clock": clock,
+            "actions": batch_actions,
+            "original_error": exc.code,
+            "ignored": dropped,
+        })
+        return after
+
+
+# Repairs applied to LiveStats substitution batches during the current run. The
+# feed sometimes keeps a stale copy of a corrected substitution (same out/in pair
+# entered twice) or records a player in and straight back out in one stoppage.
+# Such batches are applied as a net change; everything ignored is recorded here.
+SUBSTITUTION_REPAIRS: list[dict] = []
+
+
+def _repair_substitution_batch(
+    before: set[str],
+    substitutions: list[dict],
+    allowed_players: set[str] | None,
+) -> tuple[set[str], list[dict]] | None:
+    """Apply the net, internally consistent part of a contradictory batch.
+
+    1. A player both subbed in and out in the same stoppage cancels out.
+    2. Of what is left, an "out" of a player who is not on the floor and an
+       "in" of a player who already is are already reflected in the lineup.
+    The repair is accepted only if it yields exactly five distinct players of
+    this team; otherwise the original error stands.
+    """
+    ins: list[str] = []
+    outs: list[str] = []
+    for event in substitutions:
+        player_id = normalize_text(event.get("player_id"))
+        direction = (normalize_text(event.get("subType")) or "").lower()
+        if not player_id or direction not in {"in", "out"}:
+            return None
+        (ins if direction == "in" else outs).append(player_id)
+    for player_id in set(ins) & set(outs):
+        # In and out in one stoppage cancel only when they balance exactly;
+        # anything else (out, out, in) has no unambiguous net meaning.
+        if ins.count(player_id) != outs.count(player_id):
+            return None
+        ins = [value for value in ins if value != player_id]
+        outs = [value for value in outs if value != player_id]
+    ins = list(dict.fromkeys(ins))
+    outs = list(dict.fromkeys(outs))
+    valid_outs = {player_id for player_id in outs if player_id in before}
+    valid_ins = {player_id for player_id in ins if player_id not in before}
+    stale_outs = [player_id for player_id in outs if player_id not in valid_outs]
+    stale_ins = [player_id for player_id in ins if player_id not in valid_ins]
+    # A substitution already reflected in the lineup shows up as a matched
+    # pair: its "out" player is already off and its "in" player already on.
+    if len(stale_outs) != len(stale_ins):
+        return None
+    after = (set(before) - valid_outs) | valid_ins
+    if len(after) != 5:
+        return None
+    if allowed_players is not None and not after.issubset(allowed_players):
+        return None
+    dropped = [
+        {"action": int(event["actionNumber"]),
+         "direction": (normalize_text(event.get("subType")) or "").lower(),
+         "player_id": normalize_text(event.get("player_id"))}
+        for event in substitutions
+        if not (
+            ((normalize_text(event.get("subType")) or "").lower() == "out" and normalize_text(event.get("player_id")) in valid_outs)
+            or ((normalize_text(event.get("subType")) or "").lower() == "in" and normalize_text(event.get("player_id")) in valid_ins)
+        )
+    ]
+    return after, dropped
+
+
+def _consistent_part(before: set[str], substitutions: list[dict]) -> set[str]:
+    """Lineup after applying only the substitutions that are possible."""
+    after = set(before)
+    for event in substitutions:
+        player_id = normalize_text(event.get("player_id"))
+        direction = (normalize_text(event.get("subType")) or "").lower()
+        if direction == "out" and player_id in after:
+            after.discard(player_id)
+        elif direction == "in" and player_id and player_id not in after:
+            after.add(player_id)
+    return after
+
+
+def infer_lineup_from_activity(
+    partial: set[str],
+    future: list[tuple[str, str, str]],
+    allowed_players: set[str] | None,
+) -> set[str] | None:
+    """Fix a 4- or 6-player lineup with the players' own later actions.
+
+    ``future`` is the rest of the period for this team as (kind, player_id,
+    direction) tuples, kind being "sub" or "play". A player is proven on the
+    floor by a play or an "out" substitution before any "in"; proven off it by
+    an "in" substitution first. Only one player may be added or removed, and
+    the earliest proof wins.
+    """
+    first_reference: dict[str, str] = {}
+    order: list[str] = []
+    for kind, player_id, direction in future:
+        if not player_id or player_id in first_reference:
+            continue
+        first_reference[player_id] = "off" if kind == "sub" and direction == "in" else "on"
+        order.append(player_id)
+    if len(partial) == 5:
+        # The possible part of the batch already gives five players; accept it
+        # only if no later action contradicts it.
+        for player_id in order:
+            on_floor = player_id in partial
+            if on_floor != (first_reference[player_id] == "on"):
+                if allowed_players is not None and player_id not in allowed_players:
+                    continue
+                return None
+        return set(partial)
+    if len(partial) == 4:
+        for player_id in order:
+            if player_id not in partial and first_reference[player_id] == "on":
+                if allowed_players is not None and player_id not in allowed_players:
+                    continue
+                return partial | {player_id}
+        return None
+    if len(partial) == 6:
+        for player_id in order:
+            if player_id in partial and first_reference[player_id] == "off":
+                return partial - {player_id}
+        return None
+    return None
+
+
+def _apply_batch_strict(before, ordered_substitutions, fail, validate_size, allowed_players, team_label) -> set[str]:
     after = set(before)
     for event in ordered_substitutions:
         sub_type = (normalize_text(event.get("subType")) or "").lower()
@@ -1294,6 +1468,36 @@ def apply_substitution_batch(
     if validate_size and len(after) != 5:
         raise fail(FAILURE_INVALID_SIZE, f"lineup after batch has {len(after)} players")
     return after
+
+
+def team_future_activity(
+    events_in_period: list[tuple[int, dict]],
+    team_number: str,
+    after_source_index: int,
+    activity_players: dict[int, str],
+) -> list[tuple[str, str, str]]:
+    """This team's events after a source index as (kind, player_id, direction)."""
+    found = False
+    future: list[tuple[str, str, str]] = []
+    for index, event in events_in_period:
+        if not found:
+            found = index == after_source_index
+            continue
+        if normalize_text(event.get("tno")) != team_number:
+            continue
+        try:
+            action_number = int(event.get("actionNumber"))
+        except (TypeError, ValueError):
+            continue
+        player_id = activity_players.get(action_number)
+        if not player_id:
+            continue
+        action_type = (normalize_text(event.get("actionType")) or "").lower()
+        if action_type == "substitution":
+            future.append(("sub", player_id, (normalize_text(event.get("subType")) or "").lower()))
+        elif action_type not in {"timeout", "game", "period"}:
+            future.append(("play", player_id, ""))
+    return future
 
 
 def find_next_incoming_before_resume(
@@ -1418,6 +1622,45 @@ def prepare_team_substitutions(
         )
 
     return substitutions
+
+
+def cancel_out_then_back_in(substitutions: list[dict], game_id: str, team_label: str) -> list[dict]:
+    """Drop an "out X" whose very next substitution of the team is "in X".
+
+    With nobody else entering in between, the team would play with four, so the
+    feed recorded a mistaken exit and its correction (seen: an "out" entered at
+    the wrong clock and the player put back half a minute later). Both events
+    are dropped and recorded as a repair.
+    """
+    kept: list[dict] = []
+    index = 0
+    while index < len(substitutions):
+        current = substitutions[index]
+        following = substitutions[index + 1] if index + 1 < len(substitutions) else None
+        if (
+            following is not None
+            and current.get("subType") == "out"
+            and following.get("subType") == "in"
+            and current.get("player_id")
+            and current.get("player_id") == following.get("player_id")
+        ):
+            SUBSTITUTION_REPAIRS.append({
+                "game_id": game_id,
+                "team": team_label,
+                "period": current.get("period"),
+                "clock": current.get("clock"),
+                "actions": [current["actionNumber"], following["actionNumber"]],
+                "original_error": "OUT_THEN_BACK_IN_WITHOUT_REPLACEMENT",
+                "ignored": [
+                    {"action": current["actionNumber"], "direction": "out", "player_id": current["player_id"]},
+                    {"action": following["actionNumber"], "direction": "in", "player_id": following["player_id"]},
+                ],
+            })
+            index += 2
+            continue
+        kept.append(current)
+        index += 1
+    return kept
 
 
 def group_substitutions_by_batch(substitutions: list[dict]) -> list[list[dict]]:
@@ -1547,6 +1790,7 @@ def process_game(
     segment_cache_before = dict(lineup_segment_cache)
     savepoint = "arc_lineup_reconstruction"
     connection.execute(f"SAVEPOINT {savepoint}")
+    SUBSTITUTION_REPAIRS.clear()
     try:
         result = _process_game(
             connection,
@@ -1558,6 +1802,11 @@ def process_game(
         if "normalization_id" in game_row.keys() and game_row["normalization_id"] is not None:
             _persist_reconstruction_run(connection, game_row)
         connection.execute(f"RELEASE SAVEPOINT {savepoint}")
+        for repair in SUBSTITUTION_REPAIRS:
+            # One line per repaired LiveStats substitution batch; the importer
+            # echoes these so every interpreted source anomaly stays visible.
+            print("lineup_repair=" + json.dumps(repair, ensure_ascii=False, sort_keys=True))
+        result["lineup_repairs"] = len(SUBSTITUTION_REPAIRS)
         return result
     except BaseException:
         connection.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
@@ -1735,6 +1984,14 @@ def _process_game(
             allowed_players=allowed_players_by_team[team_id],
         )
 
+    activity_players = {
+        int(row[0]): str(row[1])
+        for row in connection.execute(
+            "SELECT action_number, player_id FROM events WHERE game_id = ? AND player_id IS NOT NULL",
+            (game_row["game_id"],),
+        )
+    }
+
     lineups_created = 0
     segments_created = 0
 
@@ -1757,6 +2014,7 @@ def _process_game(
                 team_ids[team_number],
                 game_data.get("tm") or {},
             )
+            team_substitutions = cancel_out_then_back_in(team_substitutions, str(game_row["game_id"]), team_label)
             grouped_substitutions = group_substitutions_by_batch(team_substitutions)
 
             period_start_key = clock_group_key(period_start_clock)
@@ -1904,6 +2162,63 @@ def _process_game(
                     middle_index += 1
                     continue
                 except LineupTransitionError as exc:
+                    if exc.code in {FAILURE_IN_PLAYER_ALREADY_PRESENT, FAILURE_OUT_PLAYER_NOT_PRESENT} and middle_index + 1 < len(middle_groups):
+                        # A back-dated correction: the statistician entered this
+                        # batch after the next one but gave it an earlier clock.
+                        # Entry (action number) order is then the real order.
+                        next_group = middle_groups[middle_index + 1]
+                        if min(item["actionNumber"] for item in next_group) < min(group_action_numbers):
+                            try:
+                                swapped = apply_batch(set(lineup), next_group, team_id, team_label, period, next_group[0]["clock"])
+                                swapped = apply_batch(swapped, group, team_id, team_label, period, next_group[0]["clock"])
+                            except LineupTransitionError:
+                                swapped = None
+                            if swapped is not None:
+                                SUBSTITUTION_REPAIRS.append({
+                                    "game_id": str(game_row["game_id"]),
+                                    "team": team_label,
+                                    "period": period,
+                                    "clock": group_clock,
+                                    "actions": group_action_numbers + [item["actionNumber"] for item in next_group],
+                                    "original_error": exc.code,
+                                    "reordered_by_action_number": True,
+                                })
+                                lineup = swapped
+                                current_segment_start_clock = next_group[0]["clock"]
+                                current_segment_start_action_number = max(next_group[-1]["actionNumber"], group[-1]["actionNumber"])
+                                middle_index += 2
+                                continue
+                    if exc.code in {FAILURE_IN_PLAYER_ALREADY_PRESENT, FAILURE_OUT_PLAYER_NOT_PRESENT}:
+                        if _consistent_part(set(lineup), group) == set(lineup):
+                            # Nothing in the batch is possible; that is not a
+                            # substitution we can interpret.
+                            raise
+                        inferred = infer_lineup_from_activity(
+                            _consistent_part(set(lineup), group),
+                            team_future_activity(
+                                [item for later in sorted(period_events) if later >= period for item in period_events[later]],
+                                team_number,
+                                group[-1]["index"],
+                                activity_players,
+                            ),
+                            allowed_players_by_team[team_id],
+                        )
+                        if inferred is None:
+                            raise
+                        SUBSTITUTION_REPAIRS.append({
+                            "game_id": str(game_row["game_id"]),
+                            "team": team_label,
+                            "period": period,
+                            "clock": group_clock,
+                            "actions": group_action_numbers,
+                            "original_error": exc.code,
+                            "inferred_from_activity": sorted(inferred ^ _consistent_part(set(lineup), group), key=natural_player_sort_key),
+                        })
+                        lineup = inferred
+                        current_segment_start_clock = group_clock
+                        current_segment_start_action_number = group[-1]["actionNumber"]
+                        middle_index += 1
+                        continue
                     if exc.code != FAILURE_INVALID_SIZE:
                         raise
 
@@ -1918,16 +2233,13 @@ def _process_game(
                         validate_size=False,
                     )
 
-                    if len(lineup_after_remove_set) != 4:
-                        raise
+                    deferrable = len(lineup_after_remove_set) == 4
 
-                    next_incoming_action = find_next_incoming_before_resume(
+                    next_incoming_action = deferrable and find_next_incoming_before_resume(
                         events_in_period,
                         team_number,
                         group[-1]["index"],
                     )
-                    if next_incoming_action is None:
-                        raise
 
                     involved_action_numbers = list(group_action_numbers)
                     lineup_after_add_set = set(lineup_after_remove_set)
@@ -1936,28 +2248,58 @@ def _process_game(
                     tail_groups = list(remaining_middle_groups) + list(end_groups)
                     consume_index = 0
 
-                    while consume_index < len(tail_groups):
-                        deferred_group = tail_groups[consume_index]
-                        deferred_action_numbers = [substitution["actionNumber"] for substitution in deferred_group]
-                        lineup_after_add_set = apply_batch(
-                            lineup_after_add_set,
-                            deferred_group,
-                            team_id,
-                            team_label,
-                            period,
-                            deferred_group[0]["clock"],
-                            validate_size=False,
-                        )
-                        involved_action_numbers.extend(deferred_action_numbers)
+                    try:
+                        while consume_index < len(tail_groups):
+                            deferred_group = tail_groups[consume_index]
+                            deferred_action_numbers = [substitution["actionNumber"] for substitution in deferred_group]
+                            lineup_after_add_set = apply_batch(
+                                lineup_after_add_set,
+                                deferred_group,
+                                team_id,
+                                team_label,
+                                period,
+                                deferred_group[0]["clock"],
+                                validate_size=False,
+                            )
+                            involved_action_numbers.extend(deferred_action_numbers)
 
-                        if next_incoming_action in deferred_action_numbers and len(lineup_after_add_set) == 5:
-                            resolved = True
-                            break
+                            if next_incoming_action in deferred_action_numbers and len(lineup_after_add_set) == 5:
+                                resolved = True
+                                break
 
-                        consume_index += 1
+                            consume_index += 1
+                    except LineupTransitionError:
+                        resolved = False
 
                     if not resolved:
-                        raise
+                        # No incoming substitution to complete the batch before
+                        # play resumes: let the players' next actions decide.
+                        inferred = infer_lineup_from_activity(
+                            set(lineup_after_remove_set),
+                            team_future_activity(
+                                [item for later in sorted(period_events) if later >= period for item in period_events[later]],
+                                team_number,
+                                group[-1]["index"],
+                                activity_players,
+                            ),
+                            allowed_players_by_team[team_id],
+                        )
+                        if inferred is None or len(inferred) != 5:
+                            raise
+                        SUBSTITUTION_REPAIRS.append({
+                            "game_id": str(game_row["game_id"]),
+                            "team": team_label,
+                            "period": period,
+                            "clock": group_clock,
+                            "actions": group_action_numbers,
+                            "original_error": exc.code,
+                            "inferred_from_activity": sorted(inferred ^ set(lineup_after_remove_set), key=natural_player_sort_key),
+                        })
+                        lineup = inferred
+                        current_segment_start_clock = group_clock
+                        current_segment_start_action_number = group[-1]["actionNumber"]
+                        middle_index += 1
+                        continue
 
                     print("DEFERRED_VALIDATION")
                     print(f"game_id={game_row['game_id']}")
@@ -2198,7 +2540,8 @@ _IDENTITY_CHANGE_TABLES = {
     "players": ("player_id",),
     "player_aliases": ("alias_id",),
     "player_external_ids": ("player_id", "provider", "external_player_id"),
-    "team_external_ids": ("team_id", "provider"),
+    "identity_overrides": ("override_id",),
+    "team_external_ids": ("team_id", "provider", "external_team_id"),
     "season_external_ids": ("season_id", "provider"),
     "league_external_ids": ("league_id", "provider"),
 }
@@ -2237,6 +2580,26 @@ def apply_candidate_identity_changes(connection: sqlite3.Connection, changes: di
                 f'INSERT INTO "{table}" ({quoted}) VALUES ({placeholders}) ON CONFLICT ({conflict}) {action}',
                 tuple(row[name] for name in columns),
             )
+
+
+# Analytics rows built from a game's events (scripts/analytics/run_all.py). shot_tags and
+# assist_links reference events, so promoting a re-imported game whose analytics exist failed
+# with a foreign-key error; the others would keep stale player ids. Dropped here, rebuilt by
+# run_all.py. Same list as DERIVED_BY_GAME in scripts/import/import_livestats_games.mjs.
+DERIVED_BY_GAME = ("assist_links", "shot_tags", "player_game_playmaking", "player_game_stats", "team_game_stats")
+
+
+def delete_derived_analytics(connection: sqlite3.Connection, game_id: str) -> None:
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    for table in DERIVED_BY_GAME:
+        if table in tables:
+            connection.execute(f'DELETE FROM "{table}" WHERE game_id = ?', (game_id,))
+    if "possessions" in tables:
+        if "possession_segments" in tables:
+            connection.execute(
+                "DELETE FROM possession_segments WHERE possession_id IN "
+                "(SELECT possession_id FROM possessions WHERE game_id = ?)", (game_id,))
+        connection.execute("DELETE FROM possessions WHERE game_id = ?", (game_id,))
 
 
 def insert_projection_rows(
@@ -2420,6 +2783,7 @@ def promote_import_candidate(connection: sqlite3.Connection, import_run_id: str)
             (*game_updates.values(), game_id),
         )
         connection.execute("DELETE FROM event_relationships WHERE game_id=?", (game_id,))
+        delete_derived_analytics(connection, game_id)
         for table in ("events", "player_games", "team_games"):
             connection.execute(f'DELETE FROM "{table}" WHERE game_id=?', (game_id,))
         insert_projection_rows(connection, "team_games", projection["team_games"], game_id, decision_ids_by_occurrence)
@@ -2482,6 +2846,24 @@ def promote_import_candidate(connection: sqlite3.Connection, import_run_id: str)
         connection.execute(
             "UPDATE source_import_analytical_candidates SET status='promoted',error_message=NULL,updated_at=CURRENT_TIMESTAMP WHERE import_run_id=?",
             (import_run_id,),
+        )
+        # The promoted rows now live in the analytical tables and can be
+        # re-derived from the immutable source snapshot. Keep only the small
+        # audit header instead of a full copy of every row per import run.
+        compact = {
+            "compacted": 1,
+            "resolver_version": payload.get("resolver_version"),
+            "decision_set_sha256": payload.get("decision_set_sha256"),
+            "identity_base_sha256": payload.get("identity_base_sha256"),
+            "identity_change_counts": {
+                table: len(rows) for table, rows in (payload.get("identity_changes") or {}).items()
+            },
+            "player_games": len(projection.get("player_games", [])),
+            "events": len(projection.get("events", [])),
+        }
+        connection.execute(
+            "UPDATE source_import_analytical_candidates SET candidate_json=? WHERE import_run_id=?",
+            (json.dumps(compact, sort_keys=True, separators=(",", ":")), import_run_id),
         )
         connection.execute(
             "UPDATE source_import_runs SET status='imported',completed_at=CURRENT_TIMESTAMP,error_message=NULL WHERE import_run_id=?",

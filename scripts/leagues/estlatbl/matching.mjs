@@ -1,3 +1,5 @@
+import { findRegisteredClub } from "../../lib/leagues.mjs";
+
 export function validateEstlatblMapping(database, season, gameId, providerGameId, matchId) {
   const rows = database.prepare(`
     SELECT s.game_id, s.season_id, s.provider_game_id, s.match_id
@@ -44,24 +46,37 @@ function normalizeTeamName(value) {
     .replace(/[^a-z0-9]/g, "");
 }
 
-function teamNameMatches(database, teamId, officialName) {
+function teamNameMatches(database, teamId, officialName, leagueId = null, seasonId = null) {
   const names = database.prepare(`
     SELECT canonical_name AS name FROM teams WHERE team_id = ?
     UNION SELECT alias_name AS name FROM team_aliases WHERE team_id = ?
   `).all(teamId, teamId).map((row) => normalizeTeamName(row.name));
-  return names.includes(normalizeTeamName(officialName));
+  if (names.includes(normalizeTeamName(officialName))) return true;
+  // The league site may use another sponsor name than LiveStats. The club
+  // registry (config/teams.json) decides whether both names are the same club.
+  if (leagueId === null || seasonId === null) return false;
+  let club = null;
+  try {
+    club = findRegisteredClub(leagueId, seasonId, officialName);
+  } catch {
+    return false;
+  }
+  if (!club) return false;
+  return Boolean(database.prepare(
+    "SELECT 1 FROM team_external_ids WHERE team_id = ? AND provider = 'arc_team_registry' AND external_team_id = ?",
+  ).get(teamId, `${leagueId}:${club.key}`));
 }
 
 export function validateEstlatblResultMetadata(database, gameId, season, result) {
   const row = database.prepare(`
-    SELECT g.season_id, g.home_team_id, g.away_team_id, g.home_score, g.away_score
+    SELECT g.*
     FROM games g WHERE g.game_id = ?
   `).get(gameId);
   if (!row) return [];
   const issues = [];
   if (Number(row.season_id) !== Number(season.seasonId)) issues.push("game_season_conflict");
-  if (row.home_team_id !== null && !teamNameMatches(database, row.home_team_id, result.homeTeam)) issues.push("home_team_conflict");
-  if (row.away_team_id !== null && !teamNameMatches(database, row.away_team_id, result.awayTeam)) issues.push("away_team_conflict");
+  if (row.home_team_id !== null && !teamNameMatches(database, row.home_team_id, result.homeTeam, row.league_id ?? null, season.seasonId)) issues.push("home_team_conflict");
+  if (row.away_team_id !== null && !teamNameMatches(database, row.away_team_id, result.awayTeam, row.league_id ?? null, season.seasonId)) issues.push("away_team_conflict");
   if (row.home_score !== null && Number(row.home_score) !== result.homeScore) issues.push("home_score_conflict");
   if (row.away_score !== null && Number(row.away_score) !== result.awayScore) issues.push("away_score_conflict");
   return issues;
